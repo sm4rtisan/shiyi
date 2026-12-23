@@ -41,6 +41,65 @@ class StyledView: NSView {
     override var wantsUpdateLayer: Bool { true }
 }
 
+enum PanelFontSize {
+    static let title: CGFloat = 15
+    static let body: CGFloat = 13
+    static let caption: CGFloat = 11
+    static let badge: CGFloat = 10
+}
+
+final class KeycapView: StyledView {
+    private let label: NSTextField
+
+    init(_ text: String, palette: ThemePalette) {
+        label = makeLabel(text, size: PanelFontSize.caption)
+        label.sizeToFit()
+        let width = ceil(label.frame.width) + 12
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: 18))
+        cornerRadius = 5
+        borderWidth = 1
+        label.alignment = .center
+        label.frame = NSRect(x: 0, y: 2, width: width, height: 14)
+        addSubview(label)
+        applyTheme(palette)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func applyTheme(_ palette: ThemePalette) {
+        fillColor = palette.pillFill
+        borderColor = palette.pillBorder
+        label.textColor = palette.textSecondary
+    }
+}
+
+enum PanelLayout {
+    /// 从右侧逐个摆放操作按钮，返回左侧文字可用的右边界。
+    static func placeActions(_ buttons: [NSView], width: CGFloat) -> CGFloat {
+        var right = width - 16
+        for button in buttons.reversed() {
+            right -= button.frame.width
+            button.frame.origin = NSPoint(x: right, y: 12)
+            right -= 8
+        }
+        return right
+    }
+
+    /// 对分段边界取整，余量由各段分摊。
+    static func placeSegments(_ buttons: [NSView], in track: NSRect) {
+        guard !buttons.isEmpty else { return }
+        let inner = track.insetBy(dx: 2, dy: 2)
+        let gap: CGFloat = 2
+        let step = (inner.width + gap) / CGFloat(buttons.count)
+        var left = inner.minX
+        for (index, button) in buttons.enumerated() {
+            let right = index == buttons.count - 1 ? inner.maxX : inner.minX + (CGFloat(index + 1) * step).rounded() - gap
+            button.frame = NSRect(x: left, y: inner.minY, width: right - left, height: inner.height)
+            left = right + gap
+        }
+    }
+}
+
 /// 图标按钮：悬停时变化底色与边框
 final class HoverIconButton: StyledView {
     private let imageView = NSImageView()
@@ -406,7 +465,8 @@ final class HistoryRowView: NSTableRowView {
         path.stroke()
     }
 
-    override var isEmphasized: Bool { get { true } set {} }
+    // 选中底色是自绘的浅色/半透明色，不按强调态解析文字色——否则明亮模式下系统 labelColor 会变成白字
+    override var isEmphasized: Bool { get { false } set {} }
 }
 
 /// 创建单行文字标签

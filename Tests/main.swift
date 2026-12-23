@@ -335,6 +335,37 @@ func testImagePinch(_ size: NSSize) {
 }
 
 _ = NSApplication.shared
+
+func testPanelLayout() {
+    let segments = ClipKind.filters.map { _ in NSView(frame: .zero) }
+    for width in 680...1400 {
+        let track = NSRect(x: 16, y: 9, width: width - 32, height: 24)
+        PanelLayout.placeSegments(segments, in: track)
+        assert(segments.first!.frame.minX == track.minX + 2 && segments.last!.frame.maxX == track.maxX - 2)
+        for (left, right) in zip(segments, segments.dropFirst()) {
+            assert(right.frame.minX - left.frame.maxX == 2)
+            assert(abs(right.frame.width - left.frame.width) <= 1)
+        }
+    }
+    for width: CGFloat in [440, 532, 1080] {
+        for count in [2, 3] {
+            let header = FlippedView(frame: NSRect(x: 0, y: 0, width: width, height: 58))
+            let buttons = (0..<count).map { _ in HoverIconButton(frame: NSRect(x: 0, y: 0, width: 28, height: 28)) }
+            buttons.forEach { header.addSubview($0) }
+            let limit = PanelLayout.placeActions(buttons, width: width)
+            assert(buttons.first!.frame.minX == limit + 8 && buttons.last!.frame.maxX == width - 16)
+            for (left, right) in zip(buttons, buttons.dropFirst()) {
+                assert(right.frame.minX - left.frame.maxX == 8)
+            }
+            for button in buttons {
+                let center = NSPoint(x: button.frame.midX, y: button.frame.midY)
+                assert(header.hitTest(center)?.isDescendant(of: button) == true)
+            }
+        }
+    }
+}
+testPanelLayout()
+print("PASS: 分类栏左右留白、详情按钮间距和点击区域")
 testImagePinch(NSSize(width: 1600, height: 900))
 testImagePinch(NSSize(width: 640, height: 1600))
 testImagePinch(NSSize(width: 160, height: 90))

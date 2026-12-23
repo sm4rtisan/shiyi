@@ -13,7 +13,7 @@ final class ShortcutPopoverView: StyledView {
         let rows: [Row]
     }
 
-    private let header = makeLabel("快捷键", size: 11.5, weight: .semibold)
+    private let header = makeLabel("快捷键", size: 12, weight: .semibold)
     private let palette: ThemePalette
 
     /// 构建分组数据；删除快捷键为自定义项，传入当前显示串
@@ -59,7 +59,7 @@ final class ShortcutPopoverView: StyledView {
 
         var y = headerHeight
         for group in groups {
-            let title = makeLabel(group.title, size: 10, weight: .semibold, color: palette.textMuted)
+            let title = makeLabel(group.title, size: PanelFontSize.caption, weight: .semibold, color: palette.textMuted)
             title.frame = NSRect(x: 14, y: y, width: 200, height: 14)
             addSubview(title)
             y += titleHeight
@@ -102,25 +102,19 @@ final class ShortcutPopoverView: StyledView {
         view.normalFill = palette.hover
         view.hoverFill = palette.elevated
         view.fillColor = palette.hover
-        let label = makeLabel(row.title, size: 11, weight: .regular, color: palette.textPrimary)
+        let label = makeLabel(row.title, size: PanelFontSize.caption, weight: .regular, color: palette.textPrimary)
         label.sizeToFit()
         let textW = ceil(label.frame.width)
         label.frame = NSRect(x: 10, y: 6, width: textW, height: 14)
         view.addSubview(label)
 
+        // 每个按键一枚带边框的键帽，从右往左排
         var x: CGFloat = 262
         for key in row.keys.reversed() {
-            let w = max(20, CGFloat(key.count) * 9 + 10)
-            x -= w + 4
-            let chip = StyledView(frame: NSRect(x: x, y: 5, width: w, height: 16))
-            chip.cornerRadius = 4
-            chip.borderWidth = 1
-            chip.fillColor = palette.kbdBg
-            chip.borderColor = palette.kbdBorder
-            let keyLabel = makeLabel(key, size: 9.5, weight: .regular, color: palette.textSecondary)
-            keyLabel.alignment = .center
-            keyLabel.frame = NSRect(x: 0, y: 1.5, width: w, height: 13)
-            chip.addSubview(keyLabel)
+            let chip = KeycapView(key, palette: palette)
+            x -= chip.frame.width
+            chip.frame.origin = NSPoint(x: x, y: 4)
+            x -= 4
             view.addSubview(chip)
         }
         return view

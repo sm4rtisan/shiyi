@@ -33,6 +33,7 @@ extension Launcher {
             let item = clipboardResults[table.selectedRow]
             pinned = item.kind == .image && pinnedImagePanels[item.fingerprint] != nil
         }
+        // 未贴屏时与其它图标按钮同款，贴屏后换成朱砂底与边框
         screenPinBtn.normalFill = pinned ? p.vermilionSoft : p.pillFill
         screenPinBtn.hoverFill = pinned ? p.vermilionSoft : p.pillHoverFill
         screenPinBtn.normalBorder = pinned ? p.vermilionBorder : p.pillBorder
@@ -47,15 +48,12 @@ extension Launcher {
         let detailW = detailPane.bounds.width
         let hasSelection = clipboardResults.indices.contains(table.selectedRow)
         let isImage = hasSelection && previewImage.image != nil
-        let actionReserve: CGFloat = isImage ? 124 : 90
-        let headerContentW = max(140, detailW - 14 - actionReserve)
+        let actions = isImage ? [pinBtn, quickCopyBtn, screenPinBtn] : [pinBtn, quickCopyBtn]
+        let right = PanelLayout.placeActions(actions, width: detailW)
+        let headerContentW = max(0, right - 14)
         detailBadgesWrap.frame = NSRect(x: 14, y: 9, width: headerContentW, height: 18)
         detailTitle.frame = NSRect(x: 14, y: hasSelection ? 31 : 10, width: headerContentW, height: 20)
         detailHeaderLine.frame = NSRect(x: 14, y: hasSelection ? 57.5 : 38.5, width: max(0, detailW - 28), height: 0.5)
-        pinBtn.frame.origin = NSPoint(x: detailW - (isImage ? 110 : 76), y: 12)
-        quickCopyBtn.frame.origin = NSPoint(x: detailW - (isImage ? 76 : 42), y: 12)
-        screenPinBtn.frame.origin = NSPoint(x: detailW - 42, y: 12)
-
         for badge in detailBadgesWrap.subviews {
             badge.isHidden = badge.frame.maxX > headerContentW
         }
@@ -71,7 +69,7 @@ extension Launcher {
             previewTagLabel.stringValue = "空"
             layoutPreviewTag()
             preview.textStorage?.setAttributedString(NSAttributedString(string: "选择一条记录以查看内容", attributes: [
-                .font: NSFont.systemFont(ofSize: 12, weight: .regular),
+                .font: NSFont.systemFont(ofSize: PanelFontSize.body, weight: .regular),
                 .foregroundColor: p.textMuted
             ]))
             previewImage.image = nil
@@ -101,15 +99,14 @@ extension Launcher {
         for (index, text) in badges.enumerated() {
             // 类型徽章与列表图标同色系，其余徽章用中性样式
             let useKindColor = index == 0
-            let lbl = makeLabel(text, size: 9.5, weight: .medium, color: useKindColor ? kindColors.fg : p.textSecondary)
+            let lbl = makeLabel(text, size: PanelFontSize.badge, weight: .medium, color: useKindColor ? kindColors.fg : p.textSecondary)
             lbl.sizeToFit()
             let textW = ceil(lbl.frame.width)
             let w = textW + 12
             let pill = StyledView(frame: NSRect(x: bx, y: 0, width: w, height: 17))
-            pill.cornerRadius = 8.5
-            pill.borderWidth = 0.75
-            pill.fillColor = useKindColor ? kindColors.bg : p.pillFill
-            pill.borderColor = useKindColor ? kindColors.fg.withAlphaComponent(0.3) : p.pillBorder
+            // 仿系统的小标签：小圆角、无边框
+            pill.cornerRadius = 4
+            pill.fillColor = useKindColor ? kindColors.bg : p.hover
             lbl.frame = NSRect(x: 6, y: 2, width: textW, height: 13)
             pill.addSubview(lbl)
             detailBadgesWrap.addSubview(pill)
@@ -124,12 +121,12 @@ extension Launcher {
         for (text, iconKind) in statusBadges {
             let icon = NSImageView(frame: NSRect(x: 6, y: 3.5, width: 10, height: 10))
             icon.image = iconKind.image(size: 10, tint: p.vermilion)
-            let lbl = makeLabel(text, size: 9.5, weight: .semibold, color: p.vermilion)
+            let lbl = makeLabel(text, size: PanelFontSize.badge, weight: .semibold, color: p.vermilion)
             lbl.sizeToFit()
             let textW = ceil(lbl.frame.width)
             let w = 6 + 10 + 0 + textW + 6
             let pill = StyledView(frame: NSRect(x: bx, y: 0, width: w, height: 17))
-            pill.cornerRadius = 8.5
+            pill.cornerRadius = 4
             pill.borderWidth = 0.75
             pill.fillColor = p.vermilionSoft
             pill.borderColor = p.vermilionBorder
@@ -172,7 +169,7 @@ extension Launcher {
         // 整体替换文字和样式，避免沿用上一次搜索的首字符背景色。
         let display = image == nil ? String(body.prefix(50_000)) : ""
         preview.textStorage?.setAttributedString(highlightedString(display, base: [
-            .font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular),
+            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
             .foregroundColor: p.textPrimary
         ], highlight: p.accent))
         preview.frame = NSRect(x: 0, y: 0, width: previewScroll.bounds.width, height: previewScroll.bounds.height)

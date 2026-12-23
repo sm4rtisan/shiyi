@@ -41,28 +41,29 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
     let input = NSTextField(frame: NSRect(x: 48, y: 15, width: 616, height: 26))
     private let searchKbd = StyledView(frame: NSRect(x: 672, y: 18, width: 38, height: 20))
     private let clearSearchX = HoverIconButton(frame: NSRect(x: 682, y: 16, width: 24, height: 24))
-    private let searchKbdLabel = makeLabel(PanelShortcut.search.keys.joined(separator: " "), size: 10.5, weight: .medium)
+    private let searchKbdLabel = makeLabel(PanelShortcut.search.keys.joined(separator: " "), size: PanelFontSize.caption, weight: .medium)
     private let themeBtn = HoverIconButton(frame: NSRect(x: 720, y: 14, width: 28, height: 28))
     private let settingsBtn = HoverIconButton(frame: NSRect(x: 756, y: 14, width: 28, height: 28))
     private var popoverClickMonitor: Any?
 
-    // Category Filter Pill Bar (横向胶囊分类栏，类 macOS 应用程序弹框)
+    // 分类筛选栏
     private let categoryBar = FlippedView(frame: NSRect(x: 0, y: 56, width: 800, height: 42))
     private let categoryLine = StyledView(frame: NSRect(x: 16, y: 41.5, width: 768, height: 0.5))
+    private let categoryTrack = StyledView(frame: .zero)
     private var categoryPills: [(kind: ClipKind?, title: String, button: PillButton)] = []
 
     // Main Split
     private let sidebar = StyledView(frame: NSRect(x: 0, y: 98, width: 268, height: 410))
     private let sidebarDivider = StyledView(frame: NSRect(x: 267.5, y: 8, width: 0.5, height: 394))
-    private let listHeaderTitle = makeLabel("全部记录", size: 10.5, weight: .semibold)
-    private let countLabel = makeLabel("0 条", size: 10.5, weight: .medium)
+    private let listHeaderTitle = makeLabel("全部记录", size: PanelFontSize.caption, weight: .semibold)
+    private let countLabel = makeLabel("0 条", size: PanelFontSize.caption, weight: .medium)
     private let listScroll = NSScrollView(frame: NSRect(x: 8, y: 30, width: 252, height: 374))
     let table = NSTableView()
     // 列表空状态：图标 + 主文案 + 副文案 + 清空搜索，成一组居中
     private let emptyIcon = NSImageView(frame: NSRect(x: 119, y: 132, width: 30, height: 30))
     private var emptyIconKind: VectorIcon = .search
-    private let emptyMain = makeLabel("", size: 12.5, weight: .medium)
-    private let emptySub = makeLabel("", size: 10.5, weight: .regular)
+    private let emptyMain = makeLabel("", size: PanelFontSize.body, weight: .medium)
+    private let emptySub = makeLabel("", size: PanelFontSize.caption, weight: .regular)
     private let clearSearchBtn = PillButton(frame: NSRect(x: 84, y: 218, width: 100, height: 26))
 
     // Detail Pane
@@ -70,7 +71,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
     let detailHeader = StyledView(frame: NSRect(x: 0, y: 0, width: 532, height: 58))
     let detailHeaderLine = StyledView(frame: NSRect(x: 14, y: 57.5, width: 504, height: 0.5))
     let detailBadgesWrap = FlippedView(frame: NSRect(x: 14, y: 9, width: 410, height: 18))
-    let detailTitle = makeLabel("", size: 14.5, weight: .semibold)
+    let detailTitle = makeLabel("", size: PanelFontSize.title, weight: .semibold)
     let pinBtn = HoverIconButton(frame: NSRect(x: 422, y: 12, width: 28, height: 28))
     let quickCopyBtn = HoverIconButton(frame: NSRect(x: 456, y: 12, width: 28, height: 28))
     let screenPinBtn = HoverIconButton(frame: NSRect(x: 490, y: 12, width: 28, height: 28))
@@ -81,17 +82,17 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
     let previewImage = ClickableImageView(frame: NSRect(x: 14, y: 14, width: 476, height: 308))
     let colorSwatch = StyledView(frame: NSRect(x: 14, y: 294, width: 28, height: 28))
     let previewTagPill = StyledView(frame: .zero)
-    let previewTagLabel = makeLabel("纯文本", size: 9.5, weight: .medium)
+    let previewTagLabel = makeLabel("纯文本", size: PanelFontSize.badge, weight: .medium)
 
     // Footer
     private let footer = StyledView(frame: NSRect(x: 0, y: 508, width: 800, height: 40))
     private let footerLine = StyledView(frame: NSRect(x: 16, y: 0, width: 768, height: 0.5))
     private let brandLogo = StyledView(frame: NSRect(x: 16, y: 10.5, width: 19, height: 19))
-    private let brandText = makeLabel("拾遗", size: 11.5, weight: .semibold)
+    private let brandText = makeLabel("拾遗", size: 12, weight: .semibold)
     private let shortcutsWrap = FlippedView(frame: NSRect(x: 140, y: 10, width: 420, height: 20))
-    private var kbdChips: [(pill: StyledView, label: NSTextField)] = []
+    private var kbdChips: [KeycapView] = []
     private var shortcutTexts: [NSTextField] = []
-    private let warningLabel = makeLabel("", size: 10.5, weight: .medium)
+    private let warningLabel = makeLabel("", size: PanelFontSize.caption, weight: .medium)
     let copyButton = PillButton(frame: NSRect(x: 688, y: 7, width: 96, height: 26))
     private let shortcutBtn = PillButton(frame: NSRect(x: 576, y: 7, width: 102, height: 26))
     var shortcutPopover: ShortcutPopoverView?
@@ -193,7 +194,6 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         }
 
         // macOS 原生毛玻璃弹框底座：用 maskImage 精准裁切四角，避免无边框窗口四角露白
-        glassView.material = .hudWindow
         glassView.blendingMode = .behindWindow
         glassView.state = .active
         glassView.autoresizingMask = [.width, .height]
@@ -236,16 +236,8 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         // Category Bar
         categoryBar.frame = NSRect(x: 0, y: 56, width: w, height: 42)
         categoryLine.frame = NSRect(x: 16, y: 41.5, width: w - 32, height: 0.5)
-        if !categoryPills.isEmpty {
-            let inset: CGFloat = 16
-            let gap: CGFloat = 8
-            let count = CGFloat(categoryPills.count)
-            let pillW = floor((w - inset * 2 - gap * (count - 1)) / count)
-            for (index, entry) in categoryPills.enumerated() {
-                let x = inset + CGFloat(index) * (pillW + gap)
-                entry.button.frame = NSRect(x: x, y: 7, width: pillW, height: 28)
-            }
-        }
+        categoryTrack.frame = NSRect(x: 16, y: 9, width: w - 32, height: 24)
+        PanelLayout.placeSegments(categoryPills.map(\.button), in: categoryTrack.frame)
 
         // Main Split
         let splitH = max(200, h - 98 - 40)
@@ -301,7 +293,6 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         topbar.addSubview(topbarLine)
         topbar.addSubview(searchIconView)
 
-        input.placeholderString = "搜索剪贴板历史..."
         input.font = .systemFont(ofSize: 17, weight: .regular)
         input.isBordered = false
         input.focusRingType = .none
@@ -309,8 +300,8 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         input.delegate = self
         topbar.addSubview(input)
 
-        searchKbd.cornerRadius = 6
-        searchKbd.borderWidth = 0.75
+        searchKbd.cornerRadius = 5
+        searchKbd.borderWidth = 1
         searchKbdLabel.frame = NSRect(x: 0, y: 3, width: 38, height: 14)
         searchKbdLabel.alignment = .center
         searchKbd.addSubview(searchKbdLabel)
@@ -345,52 +336,39 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         topbar.addSubview(settingsBtn)
     }
 
-    /// 分类胶囊栏：仿 macOS 应用程序弹框的横向圆润胶囊筛选条
+    /// 分类筛选栏：仿系统分段控件，轨道内排布等宽的段
     private func setupCategoryBar() {
         rootView.addSubview(categoryBar)
+        categoryTrack.cornerRadius = 7
+        categoryBar.addSubview(categoryTrack)
         categoryBar.addSubview(categoryLine)
 
         for kind in ClipKind.filters {
             let title = kind?.rawValue ?? "全部"
             let btn = PillButton(frame: .zero)
-            btn.cornerRadius = 14
-            btn.borderWidth = 0.75
+            btn.cornerRadius = 5
             btn.label.stringValue = title
-            btn.label.font = .systemFont(ofSize: 12, weight: .medium)
+            btn.label.font = .systemFont(ofSize: PanelFontSize.body, weight: .regular)
             btn.onClick = { [weak self] in self?.selectFilterKind(kind) }
             categoryBar.addSubview(btn)
             categoryPills.append((kind: kind, title: title, button: btn))
         }
     }
 
-    /// 刷新分类胶囊的选中态、主题配色与数量提示
+    /// 刷新分类分段的选中态、主题配色与数量提示
     private func refreshCategoryPills() {
         let p = themeStore.palette
         for entry in categoryPills {
             let isSelected = entry.kind == activeKind
             let count = clipboard.count(for: entry.kind)
             entry.button.toolTip = "\(entry.title)（\(count) 条）"
-            entry.button.label.font = .systemFont(ofSize: 12, weight: isSelected ? .semibold : .medium)
-            if isSelected {
-                entry.button.normalFill = p.pillActiveFill
-                entry.button.hoverFill = p.pillActiveFill
-                entry.button.normalBorder = p.effective == .light ? p.accentBorder : p.borderStrong
-                entry.button.hoverBorder = p.effective == .light ? p.accentBorder : p.borderStrong
-                let activeText: NSColor = p.effective == .light ? p.accent : .white
-                entry.button.normalTextColor = activeText
-                entry.button.hoverTextColor = activeText
-                entry.button.glowColor = p.effective == .light ? NSColor(white: 0, alpha: 0.08) : nil
-                entry.button.glowWidth = p.effective == .light ? 3 : 0
-            } else {
-                entry.button.normalFill = p.pillFill
-                entry.button.hoverFill = p.pillHoverFill
-                entry.button.normalBorder = p.pillBorder
-                entry.button.hoverBorder = p.borderStrong
-                entry.button.normalTextColor = p.textSecondary
-                entry.button.hoverTextColor = p.textPrimary
-                entry.button.glowColor = nil
-                entry.button.glowWidth = 0
-            }
+            // 与系统分段控件一致：选中段整块抬起的底色 + 主文字色，不加粗、不换强调色
+            entry.button.normalFill = isSelected ? p.segmentSelected : .clear
+            entry.button.hoverFill = isSelected ? p.segmentSelected : p.hover
+            entry.button.normalBorder = .clear
+            entry.button.hoverBorder = .clear
+            entry.button.normalTextColor = isSelected ? p.textPrimary : p.textSecondary
+            entry.button.hoverTextColor = p.textPrimary
             entry.button.applyVisualState()
         }
     }
@@ -434,12 +412,12 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         emptySub.lineBreakMode = .byTruncatingTail
         emptySub.frame = NSRect(x: 22, y: 190, width: 224, height: 16)
 
-        clearSearchBtn.cornerRadius = 13
+        clearSearchBtn.cornerRadius = 6
         clearSearchBtn.icon = .close
         clearSearchBtn.iconSize = 10
         clearSearchBtn.borderWidth = 0.75
         clearSearchBtn.label.stringValue = "清空搜索"
-        clearSearchBtn.label.font = .systemFont(ofSize: 10.5, weight: .medium)
+        clearSearchBtn.label.font = .systemFont(ofSize: PanelFontSize.caption, weight: .medium)
         // 宽度随文字自适应并在侧栏居中
         let clearW = ceil(clearSearchBtn.label.fittingSize.width) + 10 + 5 + 22
         clearSearchBtn.frame = NSRect(x: (268 - clearW) / 2, y: 218, width: clearW, height: 26)
@@ -482,7 +460,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         quickCopyBtn.onClick = { [weak self] in self?.copyCurrentOnly() }
         detailHeader.addSubview(quickCopyBtn)
 
-        previewCard.cornerRadius = 14
+        previewCard.cornerRadius = 10
         previewCard.borderWidth = 0.75
         previewScroll.hasVerticalScroller = true
         previewScroll.autohidesScrollers = true
@@ -490,7 +468,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         preview.isEditable = false
         preview.isSelectable = true
         preview.drawsBackground = false
-        preview.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        preview.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         preview.textContainerInset = NSSize(width: 14, height: 14)
         preview.isVerticallyResizable = true
         preview.autoresizingMask = [.width]
@@ -516,7 +494,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         colorSwatch.isHidden = true
         previewCard.addSubview(colorSwatch)
 
-        previewTagPill.cornerRadius = 8
+        previewTagPill.cornerRadius = 5
         previewTagLabel.frame = NSRect(x: 6, y: 1.5, width: 100, height: 12)
         previewTagPill.addSubview(previewTagLabel)
         previewCard.addSubview(previewTagPill)
@@ -548,19 +526,16 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         warningLabel.isHidden = true
         footer.addSubview(warningLabel)
 
-        copyButton.cornerRadius = 13
+        copyButton.cornerRadius = 7
         copyButton.label.stringValue = "粘贴内容 ↵"
-        copyButton.label.font = .systemFont(ofSize: 11.5, weight: .semibold)
-        copyButton.wantsLayer = true
-        copyButton.layer?.shadowOffset = NSSize(width: 0, height: -2)
-        copyButton.layer?.shadowRadius = 6
+        copyButton.label.font = .systemFont(ofSize: PanelFontSize.body, weight: .regular)
         copyButton.onClick = { [weak self] in self?.launch() }
         footer.addSubview(copyButton)
 
-        shortcutBtn.cornerRadius = 13
+        shortcutBtn.cornerRadius = 7
         shortcutBtn.borderWidth = 0.75
         shortcutBtn.label.stringValue = PanelShortcut.help.keys.joined() + " 快捷键"
-        shortcutBtn.label.font = .systemFont(ofSize: 10.5, weight: .medium)
+        shortcutBtn.label.font = .systemFont(ofSize: PanelFontSize.caption, weight: .medium)
         shortcutBtn.onClick = { [weak self] in self?.toggleShortcutPopover() }
         footer.addSubview(shortcutBtn)
     }
@@ -572,23 +547,18 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
             (PanelShortcut.previous.keys + PanelShortcut.next.keys, "选择"),
             (PanelShortcut.close.keys, "收起"),
         ]
+        // 每个按键一枚带边框的键帽
         var x: CGFloat = 68
         for (keys, desc) in items {
             for key in keys {
-                let w: CGFloat = max(16, CGFloat(key.count) * 10 + 6)
-                let pill = StyledView(frame: NSRect(x: x, y: 2, width: w, height: 16))
-                pill.cornerRadius = 4
-                pill.borderWidth = 1
-                let lbl = makeLabel(key, size: 9.5, weight: .regular)
-                lbl.alignment = .center
-                lbl.frame = NSRect(x: 0, y: 1.5, width: w, height: 13)
-                pill.addSubview(lbl)
-                shortcutsWrap.addSubview(pill)
-                kbdChips.append((pill, lbl))
-                x += w + 3
+                let chip = KeycapView(key, palette: themeStore.palette)
+                chip.frame.origin = NSPoint(x: x, y: 1)
+                shortcutsWrap.addSubview(chip)
+                kbdChips.append(chip)
+                x = chip.frame.maxX + 3
             }
-            let textLbl = makeLabel(desc, size: 10, weight: .regular)
-            textLbl.frame = NSRect(x: x + 1, y: 2.5, width: 26, height: 14)
+            let textLbl = makeLabel(desc, size: PanelFontSize.caption, weight: .regular)
+            textLbl.frame = NSRect(x: x, y: 2.5, width: 26, height: 14)
             shortcutsWrap.addSubview(textLbl)
             shortcutTexts.append(textLbl)
             x += 36
@@ -604,23 +574,20 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         rootView.borderColor = p.glassBorder
 
         topbar.fillColor = .clear
-        topbarLine.fillColor = p.borderSubtle
-        categoryLine.fillColor = p.borderSubtle
+        topbarLine.fillColor = p.separator
+        categoryLine.fillColor = p.separator
+        categoryTrack.fillColor = p.segmentTrack
 
         searchIconView.image = VectorIcon.search.image(size: 18, tint: p.textSecondary)
         input.textColor = p.textPrimary
-        if let ph = input.placeholderString {
-            input.placeholderAttributedString = NSAttributedString(
-                string: ph,
-                attributes: [.foregroundColor: p.textMuted, .font: NSFont.systemFont(ofSize: 17, weight: .regular)]
-            )
-        }
+        input.placeholderAttributedString = NSAttributedString(
+            string: "搜索剪贴板历史...",
+            attributes: [.foregroundColor: p.textMuted, .font: NSFont.systemFont(ofSize: 17, weight: .regular)]
+        )
         clearSearchX.normalFill = p.pillFill
         clearSearchX.hoverFill = p.pillHoverFill
         clearSearchX.normalTint = p.textSecondary
         clearSearchX.hoverTint = p.textPrimary
-        searchKbd.fillColor = p.kbdBg
-        searchKbd.borderColor = p.kbdBorder
         searchKbdLabel.textColor = p.textMuted
 
         shortcutBtn.normalFill = p.pillFill
@@ -641,7 +608,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         themeBtn.hoverTint = p.textPrimary
 
         sidebar.fillColor = .clear
-        sidebarDivider.fillColor = p.borderSubtle
+        sidebarDivider.fillColor = p.separator
         listHeaderTitle.textColor = p.textMuted
         clearSearchBtn.normalFill = p.pillFill
         clearSearchBtn.hoverFill = p.pillHoverFill
@@ -656,7 +623,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
 
         detailPane.fillColor = .clear
         detailHeader.fillColor = .clear
-        detailHeaderLine.fillColor = p.borderSubtle
+        detailHeaderLine.fillColor = p.separator
         detailTitle.textColor = p.textPrimary
 
         for btn in [pinBtn, quickCopyBtn, settingsBtn] {
@@ -679,23 +646,19 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         previewTagLabel.textColor = p.textMuted
 
         footer.fillColor = .clear
-        footerLine.fillColor = p.borderSubtle
+        footerLine.fillColor = p.separator
         brandText.textColor = p.textPrimary
         warningLabel.textColor = p.warning
 
-        for (pill, lbl) in kbdChips {
-            pill.fillColor = p.kbdBg
-            pill.borderColor = p.kbdBorder
-            lbl.textColor = p.textSecondary
-        }
+        for chip in kbdChips { chip.applyTheme(p) }
+        searchKbd.fillColor = p.pillFill
+        searchKbd.borderColor = p.pillBorder
         for lbl in shortcutTexts { lbl.textColor = p.textMuted }
 
         copyButton.normalFill = p.accent
         copyButton.hoverFill = p.accent.blended(withFraction: 0.12, of: .white) ?? p.accent
         copyButton.normalTextColor = .white
         copyButton.hoverTextColor = .white
-        copyButton.layer?.shadowColor = p.accent.cgColor
-        copyButton.layer?.shadowOpacity = p.effective == .dark ? 0.35 : 0.22
 
         refreshCategoryPills()
         reloadList()
@@ -862,7 +825,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
 
         let typeColors = p.typeColors(for: clip.kind)
         let iconBox = StyledView(frame: NSRect(x: 9, y: 11, width: 24, height: 24))
-        iconBox.cornerRadius = 7
+        iconBox.cornerRadius = 6
         iconBox.fillColor = typeColors.bg
         let iconView = NSImageView(frame: NSRect(x: 6, y: 6, width: 12, height: 12))
         iconView.image = VectorIcon.forKind(clip.kind).image(size: 12, tint: typeColors.fg)
@@ -870,10 +833,10 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         cell.addSubview(iconBox)
 
         let titleWidth = rowWidth - 41 - (clip.isPinned ? 26 : 10)
-        let title = makeLabel("", size: 12, weight: .semibold, color: p.textPrimary)
+        let title = makeLabel("", size: PanelFontSize.body, weight: .semibold, color: p.textPrimary)
         let displayTitle = ocrMatchedSnippet(for: clip) ?? clip.title
         title.attributedStringValue = highlightedString(displayTitle, base: [
-            .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+            .font: NSFont.systemFont(ofSize: PanelFontSize.body, weight: .semibold),
             .foregroundColor: p.textPrimary,
         ], highlight: p.accent)
         title.frame = NSRect(x: 41, y: 6, width: titleWidth, height: 16)
@@ -891,7 +854,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
 
         // 时间固定右对齐显示，类型/大小/来源从左侧开始，放不下时优先省略中间信息
         let timestamp = timestamp(for: clip.date)
-        let timeLabel = makeLabel(timestamp.short, size: 10, weight: .regular, color: p.textMuted)
+        let timeLabel = makeLabel(timestamp.short, size: PanelFontSize.caption, weight: .regular, color: p.textMuted)
         timeLabel.toolTip = timestamp.full
         timeLabel.sizeToFit()
         let timeW = ceil(timeLabel.frame.width) + 2
@@ -903,7 +866,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         cell.addSubview(timeLabel)
 
         let subText = "\(clip.kind.rawValue) · \(formatByteCount(clip.size)) · \(clip.source)"
-        let sub = makeLabel(subText, size: 10, weight: .regular, color: p.textMuted)
+        let sub = makeLabel(subText, size: PanelFontSize.caption, weight: .regular, color: p.textMuted)
         sub.frame = NSRect(x: 41, y: 24, width: rightEdge - timeW - 51, height: 14)
         sub.autoresizingMask = .width
         sub.cell?.truncatesLastVisibleLine = true

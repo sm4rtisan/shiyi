@@ -33,14 +33,14 @@ struct ThemePalette {
     let code: NSColor
     let borderSubtle: NSColor
     let borderStrong: NSColor
+    /// 分隔线：取系统 separatorColor
+    let separator: NSColor
     let textPrimary: NSColor
     let textSecondary: NSColor
     let textMuted: NSColor
     let accent: NSColor
     let accentSoft: NSColor
     let accentBorder: NSColor
-    let kbdBg: NSColor
-    let kbdBorder: NSColor
     let success: NSColor
     let successSoft: NSColor
     let successBorder: NSColor
@@ -58,9 +58,11 @@ struct ThemePalette {
     let glassBorder: NSColor
     let pillFill: NSColor
     let pillHoverFill: NSColor
-    let pillActiveFill: NSColor
     let pillBorder: NSColor
     let cardGlassFill: NSColor
+    // 分段控件的轨道底色与选中段底色
+    let segmentTrack: NSColor
+    let segmentSelected: NSColor
 
     static let dark = ThemePalette(
         effective: .dark,
@@ -73,14 +75,15 @@ struct ThemePalette {
         code: NSColor(white: 0, alpha: 0.22),
         borderSubtle: NSColor(white: 1, alpha: 0.09),
         borderStrong: NSColor(white: 1, alpha: 0.18),
-        textPrimary: NSColor(hex: 0xf5f5f7),
-        textSecondary: NSColor(hex: 0xa1a1a6),
-        textMuted: NSColor(hex: 0x7c7c82),
+        separator: .separatorColor,
+        // 主文字取系统色；次要/弱化文字保留固定色——系统的 secondaryLabel/tertiaryLabel 是低透明度白色，
+        // 毛玻璃被浅色背景提亮后会看不清
+        textPrimary: .labelColor,
+        textSecondary: NSColor(hex: 0xd0d0d5),
+        textMuted: NSColor(hex: 0xbdbdc4),
         accent: NSColor(hex: 0x0a84ff),
         accentSoft: NSColor(hex: 0x0a84ff, alpha: 0.18),
         accentBorder: NSColor(hex: 0x0a84ff, alpha: 0.45),
-        kbdBg: NSColor(white: 1, alpha: 0.09),
-        kbdBorder: NSColor(white: 1, alpha: 0.14),
         success: NSColor(hex: 0x30d158),
         successSoft: NSColor(hex: 0x30d158, alpha: 0.15),
         successBorder: NSColor(hex: 0x30d158, alpha: 0.34),
@@ -93,13 +96,14 @@ struct ThemePalette {
         vermilion: NSColor(hex: 0xff6961),
         vermilionSoft: NSColor(hex: 0xff6961, alpha: 0.16),
         vermilionBorder: NSColor(hex: 0xff6961, alpha: 0.38),
-        glassOverlay: NSColor(hex: 0x161618, alpha: 0.16),
-        glassBorder: NSColor(white: 1, alpha: 0.18),
+        glassOverlay: NSColor(hex: 0x161618, alpha: 0.32),
+        glassBorder: .separatorColor,
         pillFill: NSColor(white: 1, alpha: 0.09),
         pillHoverFill: NSColor(white: 1, alpha: 0.16),
-        pillActiveFill: NSColor(white: 1, alpha: 0.24),
         pillBorder: NSColor(white: 1, alpha: 0.12),
-        cardGlassFill: NSColor(white: 0, alpha: 0.20)
+        cardGlassFill: NSColor(white: 0, alpha: 0.20),
+        segmentTrack: NSColor(white: 1, alpha: 0.06),
+        segmentSelected: NSColor(white: 1, alpha: 0.18)
     )
 
     static let light = ThemePalette(
@@ -113,14 +117,15 @@ struct ThemePalette {
         code: NSColor(white: 1, alpha: 0.56),
         borderSubtle: NSColor(white: 0, alpha: 0.075),
         borderStrong: NSColor(white: 0, alpha: 0.15),
-        textPrimary: NSColor(hex: 0x1d1d1f),
+        separator: .separatorColor,
+        // 主文字取系统色；次要/弱化文字用固定灰——系统的 secondaryLabel/tertiaryLabel 透明度较高，
+        // 毛玻璃被背景拉暗后会看不清
+        textPrimary: .labelColor,
         textSecondary: NSColor(hex: 0x38383d),
         textMuted: NSColor(hex: 0x45454b),
         accent: NSColor(hex: 0x007aff),
         accentSoft: NSColor(hex: 0x007aff, alpha: 0.12),
         accentBorder: NSColor(hex: 0x007aff, alpha: 0.36),
-        kbdBg: NSColor(white: 1, alpha: 0.65),
-        kbdBorder: NSColor(white: 0, alpha: 0.10),
         success: NSColor(hex: 0x28cd41),
         successSoft: NSColor(hex: 0x28cd41, alpha: 0.14),
         successBorder: NSColor(hex: 0x28cd41, alpha: 0.34),
@@ -133,13 +138,14 @@ struct ThemePalette {
         vermilion: NSColor(hex: 0xc92a2a),
         vermilionSoft: NSColor(hex: 0xc92a2a, alpha: 0.09),
         vermilionBorder: NSColor(hex: 0xc92a2a, alpha: 0.28),
-        glassOverlay: NSColor(white: 1, alpha: 0.14),
+        glassOverlay: NSColor(white: 1, alpha: 0.38),
         glassBorder: NSColor(white: 1, alpha: 0.65),
         pillFill: NSColor(white: 1, alpha: 0.56),
         pillHoverFill: NSColor(white: 1, alpha: 0.82),
-        pillActiveFill: NSColor(white: 1, alpha: 0.94),
         pillBorder: NSColor(white: 0, alpha: 0.06),
-        cardGlassFill: NSColor(white: 1, alpha: 0.48)
+        cardGlassFill: NSColor(white: 1, alpha: 0.48),
+        segmentTrack: NSColor(white: 0, alpha: 0.05),
+        segmentSelected: NSColor(white: 1, alpha: 1)
     )
 
     /// 各记录类型对应的底色与前景色

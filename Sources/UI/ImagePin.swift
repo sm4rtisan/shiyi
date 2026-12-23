@@ -332,10 +332,10 @@ enum PinContextMenu {
             dot.cornerRadius = 3.5
             dot.fillColor = palette.accent
             addSubview(dot)
-            let title = makeLabel("贴屏图片", size: 11, weight: .semibold, color: palette.textPrimary)
+            let title = makeLabel("贴屏图片", size: PanelFontSize.caption, weight: .semibold, color: palette.textPrimary)
             title.frame = NSRect(x: 27, y: 13, width: 90, height: 15)
             addSubview(title)
-            let state = makeLabel("\(Int((zoom * 100).rounded()))% · \(opacity == 1 ? "不透明" : "60% 半透明")", size: 9.5, weight: .semibold, color: palette.accent)
+            let state = makeLabel("\(Int((zoom * 100).rounded()))% · \(opacity == 1 ? "不透明" : "60% 半透明")", size: PanelFontSize.badge, weight: .semibold, color: palette.accent)
             state.sizeToFit()
             let stateW = ceil(state.frame.width) + 12
             let statePill = StyledView(frame: NSRect(x: 228 - stateW - 10, y: 11, width: stateW, height: 19))
@@ -404,7 +404,7 @@ enum PinContextMenu {
             let tint = danger ? palette.danger : (checked ? palette.accent : palette.textMuted)
             checkView = NSImageView(frame: NSRect(x: 8, y: 8, width: 12, height: 12))
             checkView.image = checked ? VectorIcon.check.image(size: 11, tint: tint) : nil
-            label = makeLabel(title, size: 11.5, weight: checked ? .semibold : .regular, color: danger ? palette.danger : palette.textSecondary)
+            label = makeLabel(title, size: 12, weight: checked ? .semibold : .regular, color: danger ? palette.danger : palette.textSecondary)
             label.frame = NSRect(x: 26, y: 7, width: 170, height: 14)
             super.init(frame: .zero)
             fillColor = .clear

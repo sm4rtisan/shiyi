@@ -101,7 +101,7 @@ final class OCRFloatingBar: NSView {
     private let copySelBtn = PillButton(frame: .zero)
     private let divider = StyledView(frame: .zero)
     private let copyAllBtn = PillButton(frame: .zero)
-    private let toastLabel = makeLabel("", size: 11.5, weight: .medium, color: .labelColor)
+    private let toastLabel = makeLabel("", size: 12, weight: .medium, color: .labelColor)
     private var hasSelection = false
     private var isFlashing = false
     private var toastTimer: Timer?
@@ -130,7 +130,7 @@ final class OCRFloatingBar: NSView {
         copySelBtn.icon = .copy
         copySelBtn.iconSize = 11.5
         copySelBtn.label.stringValue = "复制"
-        copySelBtn.label.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        copySelBtn.label.font = .systemFont(ofSize: 12, weight: .semibold)
         copySelBtn.onClick = { [weak self] in self?.onCopySelected?() }
         glass.addSubview(copySelBtn)
 
@@ -140,7 +140,7 @@ final class OCRFloatingBar: NSView {
         copyAllBtn.icon = .text
         copyAllBtn.iconSize = 11.5
         copyAllBtn.label.stringValue = "复制全部文字"
-        copyAllBtn.label.font = .systemFont(ofSize: 11.5, weight: .medium)
+        copyAllBtn.label.font = .systemFont(ofSize: 12, weight: .medium)
         copyAllBtn.onClick = { [weak self] in self?.onCopyAll?() }
         glass.addSubview(copyAllBtn)
 
