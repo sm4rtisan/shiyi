@@ -54,7 +54,6 @@ open build/拾遗.app     # 或拖入 /Applications 安装
 - 版本号维护在仓库根目录的 `VERSION` 文件中（一行，如 `0.7.7`），构建时写入应用的 `Info.plist` 并作为 DMG 文件名的一部分。
 - 签名：本机钥匙串中存在 `shiyi-dev` 代码签名证书时用它签名，否则回退为 ad-hoc 签名。用固定证书签名后，重新构建不需要重新授予辅助功能权限。
 - 构建仅包含当前机器的处理器架构。Apple 芯片机器生成 arm64，Intel 机器生成 x86_64。用 `lipo -archs build/拾遗.app/Contents/MacOS/ShiyiLauncher` 查看实际结果。
-- 普通分支提交和合并请求运行测试与完整编译，无需证书、无发布权限，不上传安装包。
 - 推送 `v<版本>` 标签触发发布。手动运行时需先创建标签，选中与标签相同的提交并填写完整标签名。两种方式均核对 VERSION、标签及提交。发布前再次检查同名安装包，已存在时停止，不覆盖。
 - 仅证书导入步骤读取 Actions Secrets 中的 `SHIYI_CERT_P12`（base64）与 `SHIYI_CERT_PASSWORD`。没有配置证书时使用临时签名，配置后缺少有效的 `shiyi-dev` 身份会终止构建。仅最后的发布任务有写权限。
 - 应用标识为 `com.shiyi.launcher`。
