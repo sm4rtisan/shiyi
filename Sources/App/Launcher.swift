@@ -14,6 +14,8 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
 
     private var timestamps: [Date: ClipTimestamp] = [:]
     var clipboardResults: [ClipItem] = []
+    var thumbnailRequest: (id: String, pixels: Int)?
+    var lastTextCount: (id: String, date: Date, count: Int)?
     var lastFilter: (String, ClipKind?)?
     var refreshingList = false
 
@@ -137,7 +139,10 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
 
         setupPanel()
         clipboard.onStorageError = { [weak self] message in self?.showFooterWarning(message) }
-        clipboard.onCacheClear = { [weak self] in self?.imageLoader.clear() }
+        clipboard.onCacheClear = { [weak self] in
+            self?.thumbnailRequest = nil
+            self?.imageLoader.clear()
+        }
         for name in [Notification.Name.NSCalendarDayChanged, .NSSystemTimeZoneDidChange] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.timestamps.removeAll()
@@ -167,15 +172,11 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         }
         observeWorkspaceActivation()
         clipboardTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in self?.pollClipboard() }
-        filter()
         let launchSource = NSAppleEventManager.shared().currentAppleEvent?
             .paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue
         if launchSource != keyAELaunchedAsLogInItem {
+            filter()
             show()
-        }
-        if clipboard.storageError == nil && !defaults.bool(forKey: "history080Notice") {
-            showFooterWarning("历史存储方式已更改，不迁移旧版历史。原有设置已保留。", isInfo: true)
-            defaults.set(true, forKey: "history080Notice")
         }
         if !registered {
             showFooterWarning("快捷键 \(hotKeyStore.shortcut.displayString) 被占用，可在设置中修改")
@@ -387,12 +388,14 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
     }
 
     /// 刷新分类分段的选中态、主题配色与数量提示
-    func refreshCategoryPills() {
+    func refreshCategoryPills(updateStyle: Bool = true) {
         let p = themeStore.palette
         for entry in categoryPills {
             let isSelected = entry.kind == activeKind
             let count = clipboard.count(for: entry.kind)
-            entry.button.toolTip = "\(entry.title)（\(count) 条）"
+            let tip = "\(entry.title)（\(count) 条）"
+            if entry.button.toolTip != tip { entry.button.toolTip = tip }
+            guard updateStyle else { continue }
             // 与系统分段控件一致：选中段整块抬起的底色 + 主文字色，不加粗、不换强调色
             entry.button.normalFill = isSelected ? p.segmentSelected : .clear
             entry.button.hoverFill = isSelected ? p.segmentSelected : p.hover
@@ -400,7 +403,6 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
             entry.button.hoverBorder = .clear
             entry.button.normalTextColor = isSelected ? p.textPrimary : p.textSecondary
             entry.button.hoverTextColor = p.textPrimary
-            entry.button.applyVisualState()
         }
     }
 
@@ -864,6 +866,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
 
     /// 退出应用
     func applicationWillTerminate(_ notification: Notification) {
+        clipboard.finishPendingWrites()
         if CommandLine.arguments.contains("--render-preview") {
             imageLoader.clear()
             try? FileManager.default.removeItem(at: previewRoot)

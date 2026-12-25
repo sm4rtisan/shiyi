@@ -7,7 +7,11 @@ enum SearchHighlight {
         let ranges: [NSRange]
     }
 
-    private static let cache = NSCache<NSString, NSString>()
+    private static let cache: NSCache<NSString, NSString> = {
+        let result = NSCache<NSString, NSString>()
+        result.countLimit = 8192
+        return result
+    }()
 
     // 每个原字符对应一个字节，非汉字占位，避免把英文段落误当拼音。
     static func initials(_ text: String) -> String {
@@ -33,7 +37,7 @@ enum SearchHighlight {
         return String(decoding: bytes, as: UTF8.self)
     }
 
-    static func match(in text: String, query: String, prepared: String? = nil, positions: Bool = true) -> Match? {
+    static func match(in text: String, query: String, prepared: String? = nil, firstOnly: Bool = false) -> Match? {
         guard !query.isEmpty else { return nil }
         let storage = text as NSString
         var ranges: [NSRange] = []
@@ -43,7 +47,7 @@ enum SearchHighlight {
                                       range: NSRange(location: start, length: storage.length - start))
             guard found.length > 0 else { break }
             ranges.append(found)
-            if !positions { break }
+            if firstOnly { break }
             start = NSMaxRange(found)
         }
         if !ranges.isEmpty { return Match(rank: .literal, ranges: ranges) }
@@ -66,14 +70,12 @@ enum SearchHighlight {
             }
             guard offsets.count == needle.count else { return nil }
         }
-        if positions {
-            var index = text.startIndex
-            var previous = 0
-            for offset in offsets {
-                index = text.index(index, offsetBy: offset - previous)
-                ranges.append(NSRange(index..<text.index(after: index), in: text))
-                previous = offset
-            }
+        var index = text.startIndex
+        var previous = 0
+        for offset in offsets {
+            index = text.index(index, offsetBy: offset - previous)
+            ranges.append(NSRange(index..<text.index(after: index), in: text))
+            previous = offset
         }
         return Match(rank: rank, ranges: ranges)
     }
@@ -82,25 +84,32 @@ enum SearchHighlight {
         match(in: text, query: query)?.ranges ?? []
     }
 
-    static func preview(_ body: String, query: String) -> String {
+    static func preview(_ body: String, query: String, prepared: String? = nil) -> String {
         let prefix = body.prefix(50_000)
         guard prefix.endIndex != body.endIndex, !query.isEmpty,
-              let hit = match(in: body, query: query, positions: true)?.ranges.first,
-              hit.location + hit.length > prefix.utf16.count else { return String(prefix) }
-        let text = body as NSString
-        let start = text.rangeOfComposedCharacterSequence(at: max(0,hit.location - 24)).location
-        return "…" + String(text.substring(from:start).prefix(50_000))
+              let hit = match(in: body, query: query, prepared: prepared, firstOnly: true)?.ranges.first,
+              NSMaxRange(hit) > prefix.utf16.count else { return String(prefix) }
+        let start = (body as NSString).rangeOfComposedCharacterSequence(at: max(0, hit.location - 24)).location
+        return "…" + body[String.Index(utf16Offset: start, in: body)...].prefix(50_000)
     }
 
-    static func snippet(in text: String, query: String) -> String? {
-        guard let hit = match(in: text, query: query), let first = hit.ranges.first else { return nil }
+    static func snippet(in text: String, query: String, prepared: String? = nil) -> String? {
+        guard let hit = match(in: text, query: query, prepared: prepared, firstOnly: true),
+              let first = hit.ranges.first, let last = hit.ranges.last else { return nil }
         let ns = text as NSString
-        var start = ns.lineRange(for: first).location
-        let last = hit.rank == .literal ? first : hit.ranges.last!
-        let end = NSMaxRange(ns.lineRange(for: last))
-        let cropped = first.location - start > 10
-        if cropped { start = ns.rangeOfComposedCharacterSequence(at: first.location - 6).location }
-        return (cropped ? "…" : "") + ns.substring(with: NSRange(location: start, length: end - start))
-            .replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        let window = NSRange(location: max(0, first.location - 11), length: min(11, first.location))
+        let newline = ns.rangeOfCharacter(from: .newlines, options: .backwards, range: window)
+        let lineStart = newline.location == NSNotFound ? 0 : NSMaxRange(newline)
+        let cropped = first.location - lineStart > 10
+        let start = cropped ? ns.rangeOfComposedCharacterSequence(at: first.location - 6).location : lineStart
+        // 先截取可显示的部分，避免复制和高亮整行长文字。
+        let slice = text[String.Index(utf16Offset: start, in: text)...].prefix(300)
+        let end = slice.utf16.count
+        let after = min(end, NSMaxRange(last) - start)
+        let part = String(slice) as NSString
+        let stop = part.rangeOfCharacter(from: .newlines, range: NSRange(location: after, length: end - after))
+        let content = stop.location == NSNotFound ? String(slice) : part.substring(to: stop.location)
+        return (cropped ? "…" : "") + content.replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

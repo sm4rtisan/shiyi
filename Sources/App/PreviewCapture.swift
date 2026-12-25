@@ -19,52 +19,66 @@ extension Launcher {
         panel.contentView!.layoutSubtreeIfNeeded()
         flashFooter("短提示", after: 0.05)
         showFooterWarning("持续警告")
+        // 启动后焦点可能仍在切换，等面板可接收键鼠事件再开始模拟操作。
+        func whenReady(_ remaining: Int, run: @escaping () -> Void) {
+            if panel.isVisible && panel.isKeyWindow {
+                run()
+                return
+            }
+            guard remaining > 0 else { fatalError("预览面板未获得焦点") }
+            show()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { whenReady(remaining - 1, run: run) }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            /// 把视图渲染成 PNG 写到 /tmp
-            func export(_ view: NSView, _ name: String) {
-                view.layoutSubtreeIfNeeded()
-                let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
-                view.cacheDisplay(in: view.bounds, to: rep)
-                try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "/tmp/" + name + ".png"))
-            }
-            assert(!self.warningLabel.isHidden && self.warningLabel.stringValue == "持续警告")
-            self.clearFooterWarning()
-            self.verifyPreviewInteractions()
-            self.themeStore.mode = .dark
-            self.applyTheme()
-            export(self.panel.contentView!, "shiyi-clipboard-preview")
-            let initialSize = self.panel.frame.size
-            self.panel.setContentSize(self.panel.minSize)
-            export(self.panel.contentView!, "shiyi-clipboard-narrow")
-            self.panel.setContentSize(self.panel.maxSize)
-            export(self.panel.contentView!, "shiyi-clipboard-wide")
-            self.panel.setContentSize(initialSize)
+            whenReady(30) { self.capturePreviewStates() }
+        }
+    }
+
+    private func capturePreviewStates() {
+        /// 把视图渲染成 PNG 写到 /tmp
+        func export(_ view: NSView, _ name: String) {
+            view.layoutSubtreeIfNeeded()
+            let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+            view.cacheDisplay(in: view.bounds, to: rep)
+            try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "/tmp/" + name + ".png"))
+        }
+        precondition(!self.warningLabel.isHidden && self.warningLabel.stringValue == "持续警告")
+        self.clearFooterWarning()
+        self.verifyPreviewInteractions()
+        self.themeStore.mode = .dark
+        self.applyTheme()
+        export(self.panel.contentView!, "shiyi-clipboard-preview")
+        let initialSize = self.panel.frame.size
+        self.panel.setContentSize(self.panel.minSize)
+        export(self.panel.contentView!, "shiyi-clipboard-narrow")
+        self.panel.setContentSize(self.panel.maxSize)
+        export(self.panel.contentView!, "shiyi-clipboard-wide")
+        self.panel.setContentSize(initialSize)
+        self.themeStore.mode = .light
+        self.applyTheme()
+        export(self.panel.contentView!, "shiyi-clipboard-preview-light")
+        self.themeStore.mode = .dark
+        self.applyTheme()
+        self.selectFilterKind(.email)
+        precondition(self.clipboardResults.count == 1 && self.clipboardResults[0].kind == .email)
+        self.input.stringValue = "不存在的内容"
+        self.filter()
+        precondition(self.clipboardResults.isEmpty && !self.copyButton.isEnabled)
+        export(self.panel.contentView!, "shiyi-clipboard-empty")
+        self.flashFooter("短提示", after: 0.03)
+        self.flashFooter("长提示", after: 0.15)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            precondition(!self.warningLabel.isHidden && self.warningLabel.stringValue == "长提示")
+        }
+        self.openSettings()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            precondition(self.warningLabel.isHidden)
+            export(self.settingsWindow!.contentView!, "shiyi-clipboard-settings")
             self.themeStore.mode = .light
-            self.applyTheme()
-            export(self.panel.contentView!, "shiyi-clipboard-preview-light")
-            self.themeStore.mode = .dark
-            self.applyTheme()
-            self.selectFilterKind(.email)
-            assert(self.clipboardResults.count == 1 && self.clipboardResults[0].kind == .email)
-            self.input.stringValue = "不存在的内容"
-            self.filter()
-            assert(self.clipboardResults.isEmpty && !self.copyButton.isEnabled)
-            export(self.panel.contentView!, "shiyi-clipboard-empty")
-            self.flashFooter("短提示", after: 0.03)
-            self.flashFooter("长提示", after: 0.15)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                assert(!self.warningLabel.isHidden && self.warningLabel.stringValue == "长提示")
-            }
-            self.openSettings()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                assert(self.warningLabel.isHidden)
-                export(self.settingsWindow!.contentView!, "shiyi-clipboard-settings")
-                self.themeStore.mode = .light
-                self.settingsController?.applyTheme()
-                export(self.settingsWindow!.contentView!, "shiyi-clipboard-settings-light")
-                self.themeStore.mode = .system
-                self.checkStorageSettings()
-            }
+            self.settingsController?.applyTheme()
+            export(self.settingsWindow!.contentView!, "shiyi-clipboard-settings-light")
+            self.themeStore.mode = .system
+            self.checkStorageSettings()
         }
     }
 
@@ -73,10 +87,11 @@ extension Launcher {
         let settings = settingsController!
         let menu = settings.limitMenu
         let store = clipboard
-        assert(store.storageError == nil && settings.storageTitle.stringValue.contains("本地存储"))
+        precondition(store.storageError == nil && settings.storageTitle.stringValue.contains("本地存储"))
         func choose(_ mb: Int) {
             menu.selectItem(withTag: mb)
-            assert(menu.sendAction(menu.action, to: menu.target))
+            let sent = menu.sendAction(menu.action, to: menu.target)
+            precondition(sent)
         }
         func waitUntil(_ label: String, _ ready: @escaping () -> Bool,
                        attempts: Int = 200, next: @escaping () -> Void) {
@@ -97,32 +112,33 @@ extension Launcher {
             }
         }
         choose(200)
-        assert(store.historyLimit == 200_000_000)
+        precondition(store.historyLimit == 200_000_000)
         choose(100)
         respond("取消调低", .alertFirstButtonReturn) {
-            assert(store.historyLimit == 200_000_000 && store.items.count == 5)
+            precondition(store.historyLimit == 200_000_000 && store.items.count == 5)
             choose(100)
             respond("确认调低", .alertSecondButtonReturn) {
-                assert(store.historyLimit == 100_000_000 && store.items.count == 5)
+                precondition(store.historyLimit == 100_000_000 && store.items.count == 5)
                 let directory = store.location.cache
                 try! FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let sample = store.items[0].fingerprint + "-40.png"
                 try! Data(repeating: 1, count: 4096).write(to: directory.appendingPathComponent(sample))
                 settings.refreshStorage()
-                assert(settings.cacheButton.isEnabled)
+                precondition(settings.cacheButton.isEnabled)
                 settings.cacheButton.onClick?()
                 respond("清理缓存", .alertSecondButtonReturn) {
-                    assert(store.usage.cache == 0 && store.items.count == 5)
-                    assert(self.settingsDidClearHistory())
-                    assert(store.items.isEmpty && self.deletedItems.isEmpty && self.pinnedImagePanels.isEmpty)
+                    precondition(store.usage.cache == 0 && store.items.count == 5)
+                    let cleared = self.settingsDidClearHistory()
+                    precondition(cleared)
+                    precondition(store.items.isEmpty && self.deletedItems.isEmpty && self.pinnedImagePanels.isEmpty)
                     let backup = self.clipboard
                     let damaged = HistoryLocation.isolated(self.historyLocation.directory.deletingLastPathComponent().appendingPathComponent("broken"))
                     try! FileManager.default.createDirectory(at: damaged.directory, withIntermediateDirectories: true)
                     try! Data("sample".utf8).write(to: damaged.database)
                     self.clipboard = ClipboardStore(defaults: self.defaults, location: damaged)
                     self.show()
-                    assert(self.clipboard.storageError != nil && !self.warningLabel.isHidden)
-                    assert(self.warningLabel.stringValue.contains("暂停写入"))
+                    precondition(self.clipboard.storageError != nil && !self.warningLabel.isHidden)
+                    precondition(self.warningLabel.stringValue.contains("暂停写入"))
                     self.clipboard = backup
                     print("PASS: 窗口渲染、设置容量调整、取消、确认、清理缓存、清空及读取失败提示")
                     NSApp.terminate(nil)
@@ -145,21 +161,21 @@ extension Launcher {
                 context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!)
         }
         key(48, "\t", .shift)
-        assert(activeKind == ClipKind.nextFilter(after: nil))
+        precondition(activeKind == ClipKind.nextFilter(after: nil))
         selectFilterKind(nil)
         let sample = ClipItem(payloads: [[NSPasteboard.PasteboardType.string.rawValue: Data("追加样本".utf8)]],
                               date: Date(), source: "Test")
         let selected = clipboardResults[table.selectedRow].fingerprint
         clipboard.record(sample)
         filter()
-        assert(clipboardResults[table.selectedRow].fingerprint == selected)
+        precondition(clipboardResults[table.selectedRow].fingerprint == selected)
         table.selectRowIndexes(IndexSet(integer: clipboardResults.firstIndex { $0.fingerprint == sample.fingerprint }!), byExtendingSelection: false)
         toggleCurrentPin()
-        assert(clipboardResults[table.selectedRow].isPinned && preview.string == sample.text)
+        precondition(clipboardResults[table.selectedRow].isPinned && preview.string == sample.text)
         deleteSelected()
-        assert(table.numberOfRows == clipboardResults.count)
+        precondition(table.numberOfRows == clipboardResults.count)
         undoDelete()
-        assert(table.numberOfRows == clipboardResults.count && clipboardResults.first?.fingerprint == sample.fingerprint)
+        precondition(table.numberOfRows == clipboardResults.count && clipboardResults.first?.fingerprint == sample.fingerprint)
         clipboard.remove(fingerprint: sample.fingerprint)
         filter()
         clearFooterWarning()
@@ -167,20 +183,22 @@ extension Launcher {
         for size in [panel.minSize, panel.maxSize] {
             panel.setContentSize(size)
             panel.contentView!.layoutSubtreeIfNeeded()
+            panel.displayIfNeeded()
             let button = shortcutBtn.convert(NSPoint(x: 40, y: 12), to: nil)
+            precondition(panel.contentView!.hitTest(button) === shortcutBtn)
             click(panel, button)
-            assert(shortcutPopover != nil)
+            precondition(shortcutPopover != nil)
             click(panel, shortcutPopover!.convert(NSPoint(x: 12, y: 12), to: nil))
-            assert(shortcutPopover != nil)
+            precondition(shortcutPopover != nil)
             click(panel, button)
-            assert(shortcutPopover == nil)
+            precondition(shortcutPopover == nil)
             click(panel, button)
             click(panel, NSPoint(x: 10, y: 10))
-            assert(shortcutPopover == nil)
+            precondition(shortcutPopover == nil)
             key(44, "/", .command)
-            assert(shortcutPopover != nil)
+            precondition(shortcutPopover != nil)
             key(53, "\u{1b}", [])
-            assert(shortcutPopover == nil && panel.isVisible)
+            precondition(shortcutPopover == nil && panel.isVisible)
         }
         panel.setFrame(original, display: true)
         for query in ["xm", "hyjl", "不存在", ""] {
@@ -192,18 +210,18 @@ extension Launcher {
                 value, range, _ in
                 if value != nil { count += range.length }
             }
-            assert(count == (query == "xm" ? 2 : query == "hyjl" ? 4 : 0))
+            precondition(count == (query == "xm" ? 2 : query == "hyjl" ? 4 : 0))
         }
         let pin = ImagePinPanel(image: NSImage(size: NSSize(width: 300, height: 300)), palette: .dark)
         for screen in NSScreen.screens {
             let edge = NSPoint(x: screen.visibleFrame.maxX - 1, y: screen.visibleFrame.minY + 1)
             PinContextMenu.show(for: pin, at: edge, palette: .dark)
             let menu = NSApp.windows.first { $0.isVisible && $0.contentView is PinContextMenu.ContextMenuView }!
-            assert(screen.visibleFrame.contains(menu.frame))
+            precondition(screen.visibleFrame.contains(menu.frame))
             click(menu, NSPoint(x: 12, y: 245))
-            assert(menu.isVisible)
+            precondition(menu.isVisible)
             click(panel, NSPoint(x: 12, y: 245))
-            assert(!menu.isVisible)
+            precondition(!menu.isVisible)
             for y: CGFloat in [108, 78, 200, 170, 244] {
                 PinContextMenu.show(for: pin, at: edge, palette: .dark)
                 let window = NSApp.windows.first { $0.isVisible && $0.contentView is PinContextMenu.ContextMenuView }!
@@ -212,7 +230,7 @@ extension Launcher {
                 var actions = 0
                 view.onAction = { actions += 1; action?($0) }
                 click(window, view.convert(NSPoint(x: 50, y: y), to: nil))
-                assert(!window.isVisible && actions == 1)
+                precondition(!window.isVisible && actions == 1)
             }
         }
         print("PASS: 快捷键面板点击、⌘/、Esc、搜索切换与清空、贴屏菜单，屏幕数 \(NSScreen.screens.count)")

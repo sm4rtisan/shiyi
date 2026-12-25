@@ -630,6 +630,25 @@ func testRelease076() {
     assert(SearchHighlight.matchRanges(in: "会议", query: "").isEmpty)
     assert(SearchHighlight.snippet(in: "第一行\napi2", query: "API2") == "api2")
 
+    // 列表排序与实际高亮应一致，覆盖重复来源、空字段、文字和拼音同时命中。
+    let samples = [
+        sample("会议安排记录", source: "Safari"), sample("hyjl", source: "Safari"),
+        sample("😀会安排会议记录", source: "会议"), sample("其他", source: "会议"),
+        sample("Café"), sample("会议", source: "hyjl"), sample("", source: "Safari")
+    ]
+    for term in ["HYJL", "hy", "h", "会议", "safari", "😀", "café", "jlj", "不存在"] {
+        var query = SearchField.Query(term)
+        for item in samples {
+            let fields = SearchField.prepare(for: item, ocrText: "")
+            let expected = fields.compactMap { SearchHighlight.match(in: $0.text, query: term)?.rank.rawValue }.min()
+            assert(query.bestRank(in: fields) == expected)
+        }
+    }
+    for kind in ClipKind.allCases {
+        assert(history.search("", kind: kind).map(\.fingerprint) ==
+               history.search("").filter { $0.kind == kind }.map(\.fingerprint))
+    }
+
     for scenario in 0...5 {
         let request = PasteRequest(target: 123, count: 4, now: 0)
         assert(request.check(front: 123, terminated: false, trusted: true, count: 4, now: 0) == .wait(0.05))
@@ -705,6 +724,33 @@ func test077() {
     assert(history.search("hy").first?.text == "会议")
     history.clear()
     assert(history.search("").isEmpty)
+    var completed = 0
+    for row in [a,b,a] { history.recordInBackground(row) { completed += 1 } }
+    waitForOCR { completed == 3 }
+    assert(history.search("", kind:.text).count == 2)
+    history.recordInBackground(a) {}
+    assert(history.togglePin(fingerprint: a.fingerprint))
+    assert(history.search("", kind:.text).first?.fingerprint == a.fingerprint)
+    history.recordInBackground(b) {}
+    assert(history.clear())
+    history.finishPendingWrites()
+    assert(history.search("").isEmpty && history.count(for:.text) == 0)
+    let huge = String(repeating: "会议记录👨‍👩‍👧", count: 40_000)
+    let snippet = SearchHighlight.snippet(in: huge, query: "会")!
+    assert(snippet.count == 300 && huge.hasPrefix(snippet))
+    assert(SearchHighlight.snippet(in: huge + "末尾", query: "末尾")!.hasSuffix("末尾"))
+    let folder = testRoot.appendingPathComponent("thumb-limit")
+    try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let oldest = folder.appendingPathComponent(String(repeating: "a", count: 64) + "-9.png")
+    try! Data(count: 32_000_000).write(to: oldest)
+    let disk = ImagePreviewLoader(directory: folder)
+    for pixels in [100, 110] {
+        loaded = false
+        disk.load(tallItem, pixels: pixels) { loaded = $0 != nil }
+        waitForOCR { loaded }
+    }
+    assert(!FileManager.default.fileExists(atPath: oldest.path))
+    assert(try! FileManager.default.contentsOfDirectory(atPath: folder.path).count == 2)
 }
 test077()
 print("PASS: 缩略图、切换取消与复用、原图恢复、长文本及列表失效")
@@ -794,6 +840,12 @@ func testStorage080() throws {
     assert(h.search("",kind:.file).first?.payloads == files.payloads)
     assert(h.search("rich").first?.payloads == rich.payloads)
     assert(!fm.fileExists(atPath:orphan.path) && !fm.fileExists(atPath:tmp.path))
+    // 打开历史和搜索不应提前读取原图。同长度损坏也必须被拦截。
+    try Data(repeating: 0, count: png.count).write(to: original, options: .atomic)
+    assert(h.search("alpha")[0].missingImage)
+    h = nil
+    try png.write(to: original, options: .atomic)
+    h = openHistory()
     let saved = h.search("alpha")[0]
     h.remove(fingerprint:a.fingerprint)
     assert(fm.fileExists(atPath:original.path))
@@ -839,7 +891,8 @@ func testStorage080() throws {
     // 让 SQLite 到达实际页数上限，触发 SQLITE_FULL。
     try h.database!.simulateFullDisk()
     let big = ClipItem(payloads:[["sample":Data(repeating:7,count:1_000_000)]],date:Date(),source:"sample")
-    h.record(big)
+    h.recordInBackground(big) { assertionFailure("保存失败不应报告成功") }
+    h.finishPendingWrites()
     assert(h.storageError != nil && h.items.count == 4)
     h = nil
     h = openHistory()

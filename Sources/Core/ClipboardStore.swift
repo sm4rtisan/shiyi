@@ -39,34 +39,42 @@ struct ClipTimestamp {
 
 /// 一条剪贴板记录：各格式的原始数据、时间、来源，以及置顶状态；fingerprint 用于去重
 struct ClipItem {
-    let payloads: [[String: Data]]
+    private let inline: [[String: Data]]
+    let attachments: [Attachment]
+    var payloads: [[String: Data]] {
+        var result = inline
+        for attachment in attachments {
+            result[attachment.ref.index][attachment.ref.type] = attachment.data ?? Data()
+        }
+        return result
+    }
     let date: Date
     let source: String
     var isPinned: Bool
     let fingerprint: String
-    let missingImage: Bool
-    private let storedKind: ClipKind?
+    var missingImage: Bool { attachments.contains { $0.data == nil } }
+    private var storedKind: ClipKind?
     let size: Int
 
     init(payloads: [[String: Data]], date: Date, source: String, isPinned: Bool = false,
-         storedID: String? = nil, storedSize: Int? = nil, missingImage: Bool = false, storedKind: ClipKind? = nil) {
-        self.payloads = payloads
+         storedID: String? = nil, storedSize: Int? = nil, attachments: [Attachment] = [], storedKind: ClipKind? = nil) {
+        self.inline = payloads
         self.date = date
         self.source = source
         self.isPinned = isPinned
-        self.missingImage = missingImage
+        self.attachments = attachments
         self.storedKind = storedKind
         size = storedSize ?? payloads.reduce(0) { $0 + $1.values.reduce(0) { $0 + $1.count } }
         fingerprint = storedID ?? Self.fingerprint(for: payloads)
     }
 
     var text: String {
-        for payload in payloads {
+        for payload in inline {
             if let data = payload[NSPasteboard.PasteboardType.string.rawValue], let value = String(data: data, encoding: .utf8) { return value }
         }
         return ""
     }
-    var files: [URL] { payloads.compactMap { $0[NSPasteboard.PasteboardType.fileURL.rawValue].flatMap { String(data: $0, encoding: .utf8) }.flatMap(URL.init(string:)) } }
+    var files: [URL] { inline.compactMap { $0[NSPasteboard.PasteboardType.fileURL.rawValue].flatMap { String(data: $0, encoding: .utf8) }.flatMap(URL.init(string:)) } }
     var image: NSImage? {
         for payload in payloads {
             for type in [NSPasteboard.PasteboardType.png, .tiff] {
@@ -77,11 +85,17 @@ struct ClipItem {
         }
         return nil
     }
+    fileprivate func classified() -> ClipItem {
+        var copy = self
+        copy.storedKind = kind
+        return copy
+    }
+
     var kind: ClipKind {
         if let storedKind { return storedKind }
         if !files.isEmpty { return .file }
-        if payloads.contains(where: { $0[NSPasteboard.PasteboardType.png.rawValue] != nil || $0[NSPasteboard.PasteboardType.tiff.rawValue] != nil }) { return .image }
-        if payloads.contains(where: { $0[NSPasteboard.PasteboardType.color.rawValue] != nil }) { return .color }
+        if inline.contains(where: { $0[NSPasteboard.PasteboardType.png.rawValue] != nil || $0[NSPasteboard.PasteboardType.tiff.rawValue] != nil }) { return .image }
+        if inline.contains(where: { $0[NSPasteboard.PasteboardType.color.rawValue] != nil }) { return .color }
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if value.range(of: "^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?([0-9a-fA-F]{2})?$", options: .regularExpression) != nil { return .color }
         if value.range(of: "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$", options: .regularExpression) != nil { return .email }
@@ -91,22 +105,21 @@ struct ClipItem {
     }
     var title: String {
         if !files.isEmpty { return files.map { $0.lastPathComponent }.joined(separator: "、") }
-        if !text.isEmpty {
-            // 列表行只展示首行内容片段，避免多行内容被压成一行后看起来"都一样"
-            let firstLine = text.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
-            return String(firstLine.prefix(300))
+        let body = text
+        if !body.isEmpty {
+            return String(body.drop(while: { $0 == "\n" }).prefix(300).prefix(while: { $0 != "\n" }))
         }
         return kind == .image ? "图片" : "\(kind.rawValue)内容"
     }
     var previewTag: String {
         switch kind {
         case .text:
-            if payloads.contains(where: { $0[NSPasteboard.PasteboardType.rtf.rawValue] != nil || $0[NSPasteboard.PasteboardType.html.rawValue] != nil }) {
+            if inline.contains(where: { $0[NSPasteboard.PasteboardType.rtf.rawValue] != nil || $0[NSPasteboard.PasteboardType.html.rawValue] != nil }) {
                 return "富文本 · UTF-8"
             }
             return "纯文本 · UTF-8"
         case .image:
-            if payloads.contains(where: { $0[NSPasteboard.PasteboardType.png.rawValue] != nil }) { return "图片 · PNG" }
+            if inline.contains(where: { $0[NSPasteboard.PasteboardType.png.rawValue] != nil }) { return "图片 · PNG" }
             return "图片 · TIFF"
         case .file:
             if files.count == 1, let ext = files.first?.pathExtension, !ext.isEmpty {
@@ -138,7 +151,7 @@ struct ClipItem {
             }
             hash.update(data: Data([0]))
         }
-        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+        return HistoryDatabase.hex(hash.finalize())
     }
     /// 把全部原始格式写回剪贴板
     @discardableResult func restore(to board: NSPasteboard) -> Bool {
@@ -224,29 +237,23 @@ final class ClipboardStore {
         (365, "一年"),
     ]
     private let defaults: UserDefaults
-    private var kinds: [String: ClipKind] = [:]
-    private func category(_ item: ClipItem) -> ClipKind {
-        if let cached = kinds[item.fingerprint] { return cached }
-        let value = item.kind
-        kinds[item.fingerprint] = value
-        return value
-    }
     private var sortedHistory: [ClipItem]?
-    private var categories: [ClipKind: [ClipItem]]?
+    private var categories: [ClipKind: [ClipItem]] = [:]
     private func ordered(_ kind: ClipKind?) -> [ClipItem] {
+        if let kind, let cached = categories[kind] { return cached }
         if sortedHistory == nil {
-            sortedHistory = items.sorted { a,b in
-                if a.isPinned != b.isPinned { return a.isPinned }
-                return a.date > b.date
-            }
+            sortedHistory = items.filter(\.isPinned) + items.filter { !$0.isPinned }
         }
         guard let kind else { return sortedHistory! }
-        if categories == nil { categories = Dictionary(grouping: sortedHistory!, by: category) }
-        return categories?[kind] ?? []
+        // 分类栏总是一次显示全部数量，首次访问只遍历一次。
+        if categories.isEmpty {
+            categories = Dictionary(grouping: sortedHistory!, by: \.kind)
+            for bucket in ClipKind.allCases where categories[bucket] == nil { categories[bucket] = [] }
+        }
+        return categories[kind] ?? []
     }
-    private(set) var items: [ClipItem] {
-        didSet { sortedHistory = nil; categories = nil }
-    }
+
+    private(set) var items: [ClipItem]
     /// 拼音首字母按内容指纹缓存：单次转换约 1.4ms，不缓存时每次按键都要全量重算
     private var pinyinCache: [String: [SearchField]] = [:]
     /// 图片 OCR 文字按内容指纹缓存，并单独持久化，不改动 ClipItem 结构
@@ -325,6 +332,7 @@ final class ClipboardStore {
 
     /// 入库：同内容去重后放到最前，保留原有的置顶状态，随后清理超限记录
     func record(_ item: ClipItem) {
+        finishPendingWrites()
         guard storageError == nil, enabled, item.size <= 20_000_000 else { return }
         insert(item)
     }
@@ -332,6 +340,7 @@ final class ClipboardStore {
     enum RestoreResult { case restored, alreadyPresent, expired, full, unavailable }
 
     func restoreDeleted(_ item: ClipItem) -> RestoreResult {
+        finishPendingWrites()
         guard !items.contains(where: { $0.fingerprint == item.fingerprint }) else { return .alreadyPresent }
         if !item.isPinned {
             guard item.date > retentionCutoff(from: Date()) else { return .expired }
@@ -342,41 +351,110 @@ final class ClipboardStore {
         return .restored
     }
 
+    private struct Insertion {
+        let rows: [ClipItem]
+        let inserted: ClipItem?
+        let previousKind: ClipKind?
+        let position: Int
+        let removed: Set<String>
+
+        func save(to db: HistoryDatabase) throws {
+            try db.commit(put: inserted, remove: removed)
+        }
+    }
+
+    private final class PendingWrite {
+        let change: Insertion
+        var succeeded = false
+        init(_ change: Insertion) { self.change = change }
+    }
+    private let writer = DispatchQueue(label: "com.shiyi.history", qos: .userInitiated)
+    private var pending: PendingWrite?
+
+    // 列表只展示成功落盘的记录。后续修改先接收上一次结果，避免覆盖、清空或退出时丢记录。
+    func recordInBackground(_ item: ClipItem, completion: @escaping () -> Void) {
+        finishPendingWrites()
+        guard storageError == nil, enabled, item.size <= 20_000_000, let database else { return }
+        let job = PendingWrite(prepareInsertion(item))
+        pending = job
+        writer.async { [weak self, job] in
+            do {
+                try job.change.save(to: database)
+                job.succeeded = true
+            } catch { job.succeeded = false }
+            let succeeded = job.succeeded
+            DispatchQueue.main.async { [weak self, weak job] in
+                guard let self else { return }
+                if let job, self.pending === job { self.accept(job) }
+                if succeeded { completion() }
+            }
+        }
+    }
+
+    func finishPendingWrites() {
+        guard let job = pending else { return }
+        writer.sync {}
+        accept(job)
+    }
+
+    private func accept(_ job: PendingWrite) {
+        pending = nil
+        guard job.succeeded else {
+            pause("保存失败，已暂停写入。请检查磁盘空间和权限后重启")
+            return
+        }
+        publish(job.change)
+    }
+
     @discardableResult
     private func insert(_ item: ClipItem) -> Bool {
+        let change = prepareInsertion(item)
+        guard write({ try change.save(to: $0) }) else { return false }
+        publish(change)
+        return change.inserted != nil
+    }
+
+    private func prepareInsertion(_ item: ClipItem) -> Insertion {
         let key = item.fingerprint
         var next = items
-        var inserted = item
-        if let index = next.firstIndex(where: { $0.fingerprint == key }) {
+        var inserted = item.classified()
+        let existing = next.firstIndex { $0.fingerprint == key }
+        if let index = existing {
             let previous = next.remove(at: index)
             inserted.isPinned = item.isPinned || previous.isPinned
         }
         let position = next.firstIndex { $0.date <= item.date } ?? next.endIndex
         next.insert(inserted, at: position)
         let removed = removals(in: next, limit: historyLimit, now: Date())
-        let kept = !removed.contains(key)
-        guard write({ try $0.commit(put: kept ? inserted : nil, remove: removed) }) else { return false }
-        apply(next, removing: removed)
-        pinyinCache[key] = nil
-        kinds[key] = nil
-        if kept && category(inserted) == .image { scheduleImageOCR(for: inserted, priority: .veryHigh) }
-        return kept
+        return Insertion(rows: next, inserted: removed.contains(key) ? nil : inserted,
+                         previousKind: existing.map { items[$0].kind }, position: position, removed: removed)
+    }
+
+    private func publish(_ change: Insertion) {
+        apply(change.rows, removing: change.removed, changed: change.inserted, previousKind: change.previousKind, position: change.position)
+        guard let inserted = change.inserted else { return }
+        pinyinCache[inserted.fingerprint] = nil
+        if inserted.kind == .image { scheduleImageOCR(for: inserted, priority: .veryHigh) }
     }
 
     @discardableResult
     func togglePin(fingerprint: String, now: Date = Date()) -> Bool {
+        finishPendingWrites()
         guard let idx = items.firstIndex(where: { $0.fingerprint == fingerprint }) else { return false }
         var next = items
         next[idx].isPinned.toggle()
         let removed = removals(in: next, limit: historyLimit, now: now)
         let pin = removed.contains(fingerprint) ? nil : next[idx]
         guard write({ try $0.commit(pin: pin, remove: removed) }) else { return items[idx].isPinned }
-        apply(next, removing: removed)
+        apply(next, removing: removed, changed: pin, previousKind: items[idx].kind, position: idx)
         return pin?.isPinned ?? false
     }
 
     @discardableResult
     func remove(fingerprint: String) -> Bool {
+        finishPendingWrites()
+        // 撤销删除需要在原图被回收前保留映射。
+        _ = items.first { $0.fingerprint == fingerprint }?.payloads
         guard write({ try $0.commit(remove: [fingerprint]) }) else { return false }
         apply(items, removing: [fingerprint])
         return true
@@ -389,6 +467,7 @@ final class ClipboardStore {
     /// 清空全部历史
     @discardableResult
     func clear() -> Bool {
+        finishPendingWrites()
         let keys = Set(items.map(\.fingerprint))
         guard write({ try $0.commit(remove: keys) }) else { return false }
         apply([], removing: keys)
@@ -433,7 +512,7 @@ final class ClipboardStore {
 
     private func scheduleImageOCR(for item: ClipItem, retries: Int = 2, priority: Operation.QueuePriority = .normal) {
         let key = item.fingerprint
-        guard !item.missingImage, storageError == nil, imageOCRCache[key] == nil else { return }
+        guard storageError == nil, imageOCRCache[key] == nil else { return }
         if let existing = jobs[key] {
             if priority.rawValue > existing.work.queuePriority.rawValue { existing.work.queuePriority = priority }
             return
@@ -443,9 +522,11 @@ final class ClipboardStore {
         jobs[key] = job
         job.work.addExecutionBlock { [weak self, weak job, recognize] in
             guard let job, !job.work.isCancelled else { return }
-            let text = item.image.flatMap { recognize($0, job.request) }
+            let text = item.missingImage ? nil : item.image.flatMap { recognize($0, job.request) }
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.jobs[key] === job else { return }
+                guard let self else { return }
+                self.finishPendingWrites()
+                guard self.jobs[key] === job else { return }
                 self.jobs.removeValue(forKey: key)
                 guard let text else {
                     if retries > 0 { self.scheduleImageOCR(for: item, retries: retries - 1, priority: job.work.queuePriority) }
@@ -467,21 +548,25 @@ final class ClipboardStore {
         let snapshot = items
         let ocrSnapshot = imageOCRCache
         let known = Set(pinyinCache.keys)
-        let dates = Dictionary(snapshot.map { ($0.fingerprint, $0.date) }, uniquingKeysWith: { first, _ in first })
         DispatchQueue.global(qos: .utility).async {
-            var computed: [String: [SearchField]] = [:]
+            var computed: [String: (Date, [SearchField])] = [:]
             for item in snapshot where !known.contains(item.fingerprint) {
-                computed[item.fingerprint] = SearchField.prepare(for: item, ocrText: ocrSnapshot[item.fingerprint] ?? "")
+                computed[item.fingerprint] = (item.date, SearchField.prepare(for: item, ocrText: ocrSnapshot[item.fingerprint] ?? ""))
             }
             DispatchQueue.main.async {
                 for item in self.items where self.pinyinCache[item.fingerprint] == nil {
-                    guard item.date == dates[item.fingerprint], self.imageOCRCache[item.fingerprint] == ocrSnapshot[item.fingerprint] else { continue }
-                    self.pinyinCache[item.fingerprint] = computed[item.fingerprint]
+                    guard let (date, fields) = computed[item.fingerprint], item.date == date,
+                          self.imageOCRCache[item.fingerprint] == ocrSnapshot[item.fingerprint] else { continue }
+                    self.pinyinCache[item.fingerprint] = fields
                 }
                 completion?()
             }
         }
     }
+    func preparedInitials(for item: ClipItem, text: String) -> String? {
+        pinyinCache[item.fingerprint]?.first { $0.text == text }?.initials
+    }
+
     private func pinyinInitials(of item: ClipItem) -> [SearchField] {
         let key = item.fingerprint
         if let cached = pinyinCache[key] { return cached }
@@ -492,6 +577,7 @@ final class ClipboardStore {
     @discardableResult
     /// 清理过期记录，返回是否有变化（置顶记录不算过期）
     func purgeExpired(now: Date = Date()) -> Bool {
+        finishPendingWrites()
         let cutoff = retentionCutoff(from: now)
         guard items.contains(where: { !$0.isPinned && $0.date <= cutoff }) else { return false }
         trim(now: now)
@@ -520,28 +606,54 @@ final class ClipboardStore {
         return removed
     }
 
-    private func apply(_ rows: [ClipItem], removing keys: Set<String>) {
+    private func apply(_ rows: [ClipItem], removing keys: Set<String>, changed: ClipItem? = nil, previousKind: ClipKind? = nil, position: Int? = nil) {
+        // 只更新已访问的分类。批量清理或同一时刻的多条记录按原始顺序重新生成。
+        var replaced = keys
+        if previousKind != nil, let changed { replaced.insert(changed.fingerprint) }
+        let tied = position.map { index in
+            (index > 0 && rows[index - 1].date == rows[index].date) ||
+                (index + 1 < rows.count && rows[index + 1].date == rows[index].date)
+        } ?? false
+        if keys.count > 1 || tied {
+            sortedHistory = nil
+            categories.removeAll()
+        } else if sortedHistory != nil {
+            func update(_ rows: inout [ClipItem], adding new: ClipItem?) {
+                if !replaced.isEmpty { rows.removeAll { replaced.contains($0.fingerprint) } }
+                guard let new else { return }
+                let index = rows.firstIndex {
+                    $0.isPinned != new.isPinned ? new.isPinned : $0.date < new.date
+                } ?? rows.endIndex
+                rows.insert(new, at: index)
+            }
+            update(&sortedHistory!, adding: changed)
+            let kind = changed?.kind
+            for bucket in Array(categories.keys) where !keys.isEmpty || bucket == previousKind || bucket == kind {
+                update(&categories[bucket]!, adding: bucket == kind ? changed : nil)
+            }
+        }
         items = keys.isEmpty ? rows : rows.filter { !keys.contains($0.fingerprint) }
         for key in keys {
             jobs.removeValue(forKey: key)?.cancel()
-            kinds[key] = nil
             pinyinCache[key] = nil
             imageOCRCache[key] = nil
         }
     }
 
     private func trim(now: Date = Date()) {
+        finishPendingWrites()
         let keys = removals(in: items, limit: historyLimit, now: now)
         guard !keys.isEmpty, write({ try $0.commit(remove: keys) }) else { return }
         apply(items, removing: keys)
     }
 
+    var cacheBytes: Int { location.directoryBytes(location.cache) }
+
     var usage: StorageUsage {
-        func bytes(_ directory: URL) -> Int {
-            location.files(directory).reduce(0) { $0 + location.bytes($1) }
-        }
-        return StorageUsage(images: bytes(location.images), other: bytes(location.directory),
-                            cache: bytes(location.cache), pinned: database?.pinnedBytes(items) ?? 0)
+        finishPendingWrites()
+        return StorageUsage(images: location.directoryBytes(location.images),
+                            other: location.directoryBytes(location.directory),
+                            cache: cacheBytes, pinned: database?.pinnedBytes(items) ?? 0)
     }
 
     struct LimitPlan: Equatable {
@@ -551,15 +663,17 @@ final class ClipboardStore {
     }
 
     func plan(limitMB: Int) -> LimitPlan {
+        finishPendingWrites()
         let mb = max(20, min(limitMB, 10000))
         let keys = removals(in: items, limit: mb * 1_000_000, now: Date())
         let raw = items.reduce(0) { $0 + (keys.contains($1.fingerprint) ? $1.size : 0) }
         let estimate = database?.estimatedBytes(removing: keys, raw: raw) ?? 0
-        return LimitPlan(mb: mb, keys: keys, estimated: estimate + (mb * 1_000_000 < historyLimit ? usage.cache : 0))
+        return LimitPlan(mb: mb, keys: keys, estimated: estimate + (mb * 1_000_000 < historyLimit ? cacheBytes : 0))
     }
 
     @discardableResult
     func applyLimit(_ confirmed: LimitPlan) -> Bool {
+        finishPendingWrites()
         guard storageError == nil, plan(limitMB: confirmed.mb) == confirmed else { return false }
         if confirmed.mb * 1_000_000 < historyLimit && !clearCache() { return false }
         guard write({ try $0.commit(remove: confirmed.keys) }) else { return false }
@@ -578,9 +692,10 @@ final class ClipboardStore {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let rows = ordered(kind)
         guard !q.isEmpty else { return rows }
+        var query = SearchField.Query(q)
         var groups = Array(repeating: [ClipItem](), count: 6)
         for item in rows {
-            if let rank = SearchField.bestRank(in: pinyinInitials(of: item), query: q) {
+            if let rank = query.bestRank(in: pinyinInitials(of: item)) {
                 groups[(item.isPinned ? 0 : 3) + rank].append(item)
             }
         }

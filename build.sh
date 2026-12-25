@@ -7,16 +7,18 @@ APP="$PWD/build/拾遗.app"
 DMG="$PWD/build/shiyi-$VERSION.dmg"
 RESOURCES="$APP/Contents/Resources"
 if [[ "${1:-}" == "--check" ]]; then
+    compile_flags=(-Onone)
     APP="$PWD/build/check.app"
     RESOURCES="$APP/Contents/Resources"
     rm -rf "$APP"
 else
+    compile_flags=(-O -whole-module-optimization -Xlinker -dead_strip)
     SIGN_ID=$(bash scripts/signing-identity.sh)
     rm -rf "$APP" "$DMG"
 fi
 mkdir -p "$APP/Contents/MacOS" "$RESOURCES" "$PWD/build/module-cache"
 
-swiftc -target "$(uname -m)-apple-macosx12.0" -module-cache-path "$PWD/build/module-cache" \
+swiftc "${compile_flags[@]}" -target "$(uname -m)-apple-macosx12.0" -module-cache-path "$PWD/build/module-cache" \
     Sources/App/*.swift \
     Sources/Core/*.swift \
     Sources/System/*.swift \
@@ -28,6 +30,9 @@ binary="$APP/Contents/MacOS/ShiyiLauncher"
 lipo "$binary" -verify_arch "$(uname -m)"
 echo "构建架构 $(lipo "$binary" -archs)"
 if [[ "${1:-}" == "--check" ]]; then exit 0; fi
+
+# 在签名前精简本地符号，保留运行时需要的外部符号。
+strip -x "$binary"
 
 TMP_ICON_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_ICON_DIR"' EXIT

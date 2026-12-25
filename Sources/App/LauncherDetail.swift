@@ -10,17 +10,23 @@ extension Launcher {
     func loadSelectedThumbnail() {
         guard clipboardResults.indices.contains(table.selectedRow) else { return }
         let item = clipboardResults[table.selectedRow]
-        guard item.kind == .image, !item.missingImage else { return }
+        guard item.kind == .image else { return }
         clipboard.prioritizeOCR(item)
         let size = previewImage.bounds.size
-        let pixels = Int(ceil(max(size.width, size.height) * panel.backingScaleFactor))
+        // 同一档尺寸复用预览，拖动窗口时不为每个像素重建缩略图。
+        let required = max(size.width, size.height) * panel.backingScaleFactor
+        let pixels = previewImage.inLiveResize ? max(128, Int(ceil(required / 128)) * 128) : Int(ceil(required))
+        if let request = thumbnailRequest, request.id == item.fingerprint, request.pixels == pixels { return }
+        thumbnailRequest = (item.fingerprint, pixels)
         imageLoader.load(item, pixels: pixels) { [weak self] image in
             guard let self else { return }
             self.previewImage.image = image
             if image == nil {
+                self.thumbnailRequest = nil
                 self.previewImage.isHidden = true
                 self.previewScroll.isHidden = false
-                self.preview.string = "无法读取图片"
+                self.screenPinBtn.isHidden = true
+                self.preview.string = item.missingImage ? "原图缺失或损坏，其他记录仍可使用。\n" + item.text : "无法读取图片"
             }
         }
     }
@@ -86,6 +92,7 @@ extension Launcher {
     /// 刷新右侧详情：徽章、操作按钮、预览内容（图片、颜色、文本）与搜索高亮
     func updatePreview() {
         let p = themeStore.palette
+        thumbnailRequest = nil
         imageLoader.cancel()
         detailBadgesWrap.subviews.forEach { $0.removeFromSuperview() }
 
@@ -117,7 +124,16 @@ extension Launcher {
 
         let kind = item.kind
         var badges = [kind.rawValue, timestamp(for: item.date).full]
-        if kind == .text { badges.append("\(item.text.count) 字") }
+        if kind == .text {
+            let count: Int
+            if let cached = lastTextCount, cached.id == item.fingerprint, cached.date == item.date {
+                count = cached.count
+            } else {
+                count = item.text.count
+                lastTextCount = (item.fingerprint, item.date, count)
+            }
+            badges.append("\(count) 字")
+        }
         badges += [item.source, sizeStr]
         let kindColors = p.typeColors(for: kind)
         var bx: CGFloat = 0
@@ -181,7 +197,7 @@ extension Launcher {
         previewTagLabel.stringValue = item.previewTag
         layoutPreviewTag()
 
-        let isImage = kind == .image && !item.missingImage
+        let isImage = kind == .image
         previewImage.image = nil
         previewImage.isHidden = !isImage
         previewScroll.isHidden = isImage
@@ -199,17 +215,26 @@ extension Launcher {
         if item.kind == .file {
             body = item.files.map { $0.path + (FileManager.default.fileExists(atPath: $0.path) ? "" : "（文件已移动或删除）") }.joined(separator: "\n")
         }
-        if item.missingImage { body = "原图缺失或损坏，其他记录仍可使用。\n" + body }
+        if !isImage && item.missingImage { body = "原图缺失或损坏，其他记录仍可使用。\n" + body }
         if body.isEmpty && !isImage {
             body = "保留原始格式，回车可直接粘贴。⌥↵ 可粘贴为纯文本。"
         }
         // 整体替换文字和样式，避免沿用上一次搜索的首字符背景色。
         let query = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let display = isImage ? "" : SearchHighlight.preview(body, query: query)
+        let initials = query.isEmpty ? nil : clipboard.preparedInitials(for: item, text: body)
+        let display = isImage ? "" : SearchHighlight.preview(body, query: query, prepared: initials)
+        let ranges: [NSRange]?
+        if kind == .file {
+            ranges = fileRanges(item, display: display, paths: true)
+        } else if let initials, display == body {
+            ranges = SearchHighlight.match(in: display, query: query, prepared: initials)?.ranges ?? []
+        } else {
+            ranges = nil
+        }
         preview.textStorage?.setAttributedString(highlightedString(display, base: [
             .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
             .foregroundColor: p.textPrimary
-        ], highlight: p.accent, ranges: kind == .file ? fileRanges(item, display: display, paths: true) : nil))
+        ], highlight: p.accent, ranges: ranges))
         preview.scrollToBeginningOfDocument(nil)
         preview.frame = NSRect(x: 0, y: 0, width: previewScroll.bounds.width, height: previewScroll.bounds.height)
         layoutDetailHeader()

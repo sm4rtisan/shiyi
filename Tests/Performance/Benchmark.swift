@@ -56,9 +56,9 @@ extension Launcher {
             let before = historyLocation.files(historyLocation.images).map { try! $0.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate! }.sorted()
             measure("write") { clipboard.record(sample) }
             clipboard.remove(fingerprint:sample.fingerprint)
-            assert(clipboard.items.count == 2031 && clipboard.storageError == nil)
+            precondition(clipboard.items.count == 2031 && clipboard.storageError == nil)
             let after = historyLocation.files(historyLocation.images).map { try! $0.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate! }.sorted()
-            assert(before == after && before.count == 30)
+            precondition(before == after && before.count == 30)
             print("disk", clipboard.usage.total)
             let terms = ["h","hy","hyj","hyjl"]
             measure("search") { for q in terms { _ = clipboard.search(q) } }

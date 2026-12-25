@@ -200,6 +200,11 @@ enum PinContextMenu {
 
         required init?(coder: NSCoder) { nil }
 
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            super.hitTest(point) == nil ? nil : self
+        }
+        override func mouseDown(with event: NSEvent) {}
+
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
             if let trackingArea { removeTrackingArea(trackingArea) }

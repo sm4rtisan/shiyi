@@ -63,8 +63,8 @@ extension Launcher {
         }
         lastChange = NSPasteboard.general.changeCount
         if clipboard.enabled && !item.missingImage {
-            clipboard.record(ClipItem(payloads: item.payloads, date: Date(), source: item.source, isPinned: item.isPinned))
-            filter()
+            saveCapture(ClipItem(payloads: item.payloads, date: Date(), source: item.source, isPinned: item.isPinned,
+                                 storedID: item.fingerprint, storedSize: item.size, storedKind: item.kind))
         }
         return true
     }
@@ -97,14 +97,20 @@ extension Launcher {
         guard board.changeCount != lastChange else { return }
         lastChange = board.changeCount
         guard clipboard.storageError == nil, clipboard.enabled, let item = ClipItem.capture(board, source: NSWorkspace.shared.frontmostApplication?.localizedName ?? "未知应用") else { return }
-        clipboard.record(item)
-        filter()
+        saveCapture(item)
+    }
+
+    private func saveCapture(_ item: ClipItem) {
+        clipboard.recordInBackground(item) { [weak self] in
+            guard let self, self.panel.isVisible else { return }
+            self.filter()
+        }
     }
 
     /// 设置变更后同步剪贴板计数并刷新列表
     func settingsDidUpdateClipboardOptions() {
         lastChange = NSPasteboard.general.changeCount
-        filter()
+        if panel.isVisible { filter() }
     }
 
     /// 设置页清空历史后的回调

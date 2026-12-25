@@ -29,6 +29,15 @@ struct HistoryLocation {
             }) ?? []
     }
 
+    func directoryBytes(_ folder: URL) -> Int {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys)) else { return 0 }
+        return files.reduce(0) { total, file in
+            guard let info = try? file.resourceValues(forKeys: keys), info.isRegularFile == true else { return total }
+            return total + (info.fileSize ?? 0)
+        }
+    }
+
     func bytes(_ url: URL) -> Int { (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 }
     static func isThumbnail(_ file: URL) -> Bool {
         file.lastPathComponent.range(of: #"^[0-9a-f]{64}-[0-9]+\.png$"#, options: .regularExpression) != nil
@@ -51,6 +60,35 @@ struct ImageReference: Codable {
     let type: String
     let digest: String
     let bytes: Int
+}
+
+// 同一原图只在第一次使用时校验，多个格式和记录共用结果。
+final class StoredImage {
+    private let file: URL
+    private let lock = NSLock()
+    private var loaded = false
+    private var value: Data?
+
+    init(file: URL) { self.file = file }
+
+    func read(bytes: Int) -> Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        if !loaded {
+            loaded = true
+            if let data = try? Data(contentsOf: file, options: .alwaysMapped),
+               data.count == bytes, HistoryDatabase.hash(data) == file.lastPathComponent {
+                value = data
+            }
+        }
+        return value?.count == bytes ? value : nil
+    }
+}
+
+struct Attachment {
+    let ref: ImageReference
+    let image: StoredImage
+    var data: Data? { image.read(bytes: ref.bytes) }
 }
 
 private struct HistoryRecord: Codable {
@@ -78,8 +116,23 @@ final class HistoryDatabase {
         NSPasteboard.PasteboardType.png.rawValue, NSPasteboard.PasteboardType.tiff.rawValue,
         "public.jpeg", "public.heic", "public.heif", "com.compuserve.gif", "org.webmproject.webp",
     ])
-    private static func hash(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    static func hex(_ digest: SHA256.Digest) -> String {
+        let digits = Array("0123456789abcdef".utf8)
+        var result = [UInt8]()
+        result.reserveCapacity(64)
+        for byte in digest {
+            result.append(digits[Int(byte >> 4)])
+            result.append(digits[Int(byte & 15)])
+        }
+        return String(decoding: result, as: UTF8.self)
+    }
+
+    private static func validDigest(_ key: String) -> Bool {
+        key.utf8.count == 64 && key.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    fileprivate static func hash(_ data: Data) -> String {
+        hex(SHA256.hash(data: data))
     }
 
     init(_ location: HistoryLocation, exclusive: Bool = true) throws {
@@ -180,7 +233,8 @@ final class HistoryDatabase {
             let info = try location.images.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             guard info.isDirectory == true, info.isSymbolicLink != true else { throw HistoryFailure.invalid }
         }
-        var loaded: [String: Data] = [:]
+        let decoder = PropertyListDecoder()
+        var loaded: [String: StoredImage] = [:]
         try run("SELECT id,body,checksum,pinned,state,ocr FROM history ORDER BY rowid DESC") { stmt in
             guard let id = sqlite3_column_text(stmt, 0), let blob = sqlite3_column_blob(stmt, 1),
                 let checksum = sqlite3_column_text(stmt, 2)
@@ -188,24 +242,20 @@ final class HistoryDatabase {
             let key = String(cString: id)
             let encoded = Data(bytes: blob, count: Int(sqlite3_column_bytes(stmt, 1)))
             guard Self.hash(encoded) == String(cString: checksum),
-                key.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil,
+                Self.validDigest(key),
                 refs[key] == nil
             else { throw HistoryFailure.invalid }
-            let stored = try PropertyListDecoder().decode(HistoryRecord.self, from: encoded)
+            let stored = try decoder.decode(HistoryRecord.self, from: encoded)
             var payloads = stored.payloads
-            var missing = false
+            var attachments: [Attachment] = []
             for ref in stored.images {
                 guard payloads.indices.contains(ref.index), Self.formats.contains(ref.type),
-                    ref.digest.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
+                    Self.validDigest(ref.digest)
                 else { throw HistoryFailure.invalid }
-                let file = self.location.images.appendingPathComponent(ref.digest)
-                if loaded[ref.digest] == nil, let data = try? Data(contentsOf: file, options: .alwaysMapped),
-                    data.count == ref.bytes, Self.hash(data) == ref.digest
-                {
-                    loaded[ref.digest] = data
-                }
-                if loaded[ref.digest] == nil { missing = true }
-                payloads[ref.index][ref.type] = loaded[ref.digest] ?? Data()
+                let image = loaded[ref.digest] ?? StoredImage(file: self.location.images.appendingPathComponent(ref.digest))
+                loaded[ref.digest] = image
+                attachments.append(Attachment(ref: ref, image: image))
+                payloads[ref.index][ref.type] = Data()
             }
             let pinned = sqlite3_column_int(stmt, 3)
             let state = sqlite3_column_int(stmt, 4)
@@ -218,7 +268,7 @@ final class HistoryDatabase {
             }
             let item = ClipItem(
                 payloads: payloads, date: stored.date, source: stored.source, isPinned: pinned == 1,
-                storedID: key, storedSize: stored.size, missingImage: missing, storedKind: stored.kind)
+                storedID: key, storedSize: stored.size, attachments: attachments, storedKind: stored.kind)
             items.append(item)
             refs[key] = stored.images
         }
@@ -227,9 +277,9 @@ final class HistoryDatabase {
             try fm.createDirectory(at: location.images, withIntermediateDirectories: false)
         }
         let used = Set(refs.values.flatMap { $0.map(\.digest) })
-        for file in location.files(location.images) {
-            let name = file.lastPathComponent
-            if !used.contains(name),
+        for name in try fm.contentsOfDirectory(atPath: location.images.path) where !used.contains(name) {
+            let file = location.images.appendingPathComponent(name)
+            if (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
                 name.range(of: "^([0-9a-f]{64}|[0-9A-F-]{36}\\.tmp)$", options: .regularExpression) != nil
             {
                 try? fm.removeItem(at: file)
@@ -240,9 +290,10 @@ final class HistoryDatabase {
 
     private func stage(_ item: ClipItem) throws -> HistoryRecord {
         guard !item.missingImage else { throw HistoryFailure.writing }
-        var payloads = item.payloads
+        let original = item.payloads
+        var payloads = original
         var refs: [ImageReference] = []
-        for (index, entry) in item.payloads.enumerated() {
+        for (index, entry) in original.enumerated() {
             for (type, data) in entry where Self.formats.contains(type) && !data.isEmpty {
                 let id = Self.hash(data)
                 let url = location.images.appendingPathComponent(id)

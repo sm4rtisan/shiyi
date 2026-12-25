@@ -66,7 +66,7 @@ extension SettingsWindowController {
         let history = delegate.clipboardStore
         let alert = NSAlert()
         alert.messageText = "清理图片缓存？"
-        alert.informativeText = "预计释放 \(amount(history.usage.cache))。原图和历史记录都会保留，缩略图会在查看时重新生成。"
+        alert.informativeText = "预计释放 \(amount(history.cacheBytes))。原图和历史记录都会保留，缩略图会在查看时重新生成。"
         alert.addButton(withTitle: "取消")
         alert.addButton(withTitle: "清理缓存")
         alert.beginSheetModal(for: window) { [weak self] result in

@@ -24,6 +24,7 @@ extension Launcher {
         let top = table.row(at: table.visibleRect.origin)
         let anchor = previous.indices.contains(top) ? previous[top].fingerprint : nil
         let delta = top >= 0 ? table.visibleRect.minY - table.rect(ofRow: top).minY : 0
+        let categoryChanged = lastFilter?.1 != activeKind
         let sameFilter = lastFilter?.0 == query && lastFilter?.1 == activeKind
         defer {
             if sameFilter, top > 0, let anchor,
@@ -60,7 +61,7 @@ extension Launcher {
         copyButton.isEnabled = !clipboardResults.isEmpty
         pinBtn.isEnabled = !clipboardResults.isEmpty
         quickCopyBtn.isEnabled = !clipboardResults.isEmpty
-        refreshCategoryPills()
+        refreshCategoryPills(updateStyle: categoryChanged)
         if sameFilter && abs(previous.count - clipboardResults.count) == 1 {
             let longer = previous.count > clipboardResults.count ? previous : clipboardResults
             let shorter = previous.count > clipboardResults.count ? clipboardResults : previous
@@ -179,7 +180,7 @@ extension Launcher {
     func matchedSnippet(for item: ClipItem, query: String) -> String? {
         guard !query.isEmpty, item.kind != .file else { return nil }
         let text = item.kind == .image ? clipboard.ocrText(for: item) : item.text
-        return SearchHighlight.snippet(in: text, query: query)
+        return SearchHighlight.snippet(in: text, query: query, prepared: clipboard.preparedInitials(for: item, text: text))
     }
 
     func fileRanges(_ item: ClipItem, display: String, paths: Bool) -> [NSRange] {
