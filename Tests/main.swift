@@ -645,3 +645,81 @@ func testPasteReplacement() {
     print("PASS: 两个空白编辑区仅后一个收到一次样本，辅助功能授权状态", AutoPaster.isAccessibilityGranted)
 }
 testPasteReplacement()
+
+func test077() {
+    let long = String(repeating: "长", count: 51000) + "会议安排记录"
+    assert(SearchHighlight.preview(long, query: "hyjl").contains("会议安排记录"))
+    assert(SearchHighlight.preview(long, query: "记录").contains("记录"))
+    assert(SearchHighlight.preview(long, query: "").count == 50000)
+    let original = redImage.image!
+    let thumb = ImagePreviewLoader.thumbnail(redImage, pixels: 1)!
+    assert(thumb.width <= 1 && thumb.height <= 1)
+    assert(redImage.restore(to: board))
+    assert(ClipItem.capture(board, source: "test")?.image?.size == original.size)
+    let loader = ImagePreviewLoader()
+    var loaded = false
+    let tall = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 80, pixelsHigh: 2000,
+        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    let tallItem = capture([[.png: tall.representation(using: .png, properties: [:])!]])
+    let small = ImagePreviewLoader.thumbnail(tallItem, pixels: 500)!
+    assert(small.width == 20 && small.height == 500 && small.alphaInfo != .none)
+    assert(tallItem.restore(to: board) && board.data(forType:.png) == tallItem.payloads[0][NSPasteboard.PasteboardType.png.rawValue])
+    loader.load(tallItem, pixels: 100) { _ in assertionFailure("过时图片回写") }
+    loader.load(blueImage, pixels: 100) { loaded = $0 != nil }
+    waitForOCR { loaded }
+    var cached = false
+    loader.load(blueImage, pixels: 100) { cached = $0 != nil }
+    assert(cached)
+    let suite = "shiyi.list.\(UUID().uuidString)"
+    let prefs = UserDefaults(suiteName:suite)!
+    defer { prefs.removePersistentDomain(forName:suite) }
+    let history = ClipboardStore(defaults:prefs)
+    let a = capture([[.string: Data("会议".utf8)]])
+    let b = capture([[.string: Data("记录".utf8)]])
+    history.record(a)
+    history.record(b)
+    assert(history.search("", kind:.text).count == 2)
+    history.togglePin(fingerprint:a.fingerprint)
+    assert(history.search("").first?.isPinned == true)
+    history.remove(fingerprint:a.fingerprint)
+    assert(history.count(for:.text) == 1 && history.search("hy").isEmpty)
+    assert(history.restoreDeleted(a) == .restored)
+    assert(history.search("hy").first?.text == "会议")
+    history.clear()
+    assert(history.search("").isEmpty)
+}
+test077()
+print("PASS: 缩略图、切换取消与复用、原图恢复、长文本及列表失效")
+
+func testOCRPriority() {
+    let suite = "shiyi.priority.\(UUID().uuidString)"
+    let prefs = UserDefaults(suiteName: suite)!
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let samples = (1...5).map { tiffItem([$0, 0, 0, 255]) }
+    prefs.set(try! PropertyListEncoder().encode(Array(samples.prefix(4))), forKey: "clipboardItems")
+    let started = DispatchSemaphore(value: 0)
+    let resume = DispatchSemaphore(value: 0)
+    var order = 0
+    let history = ClipboardStore(defaults: prefs) { _, _ in
+        order += 1
+        if order == 1 {
+            started.signal()
+            _ = resume.wait(timeout: .now() + 5)
+        }
+        return "序号\(order)"
+    }
+    history.prewarmImageOCR()
+    assert(started.wait(timeout: .now() + 5) == .success)
+    history.prioritizeOCR(samples[1])
+    history.record(samples[4])
+    history.remove(fingerprint: samples[2].fingerprint)
+    resume.signal()
+    waitForOCR { history.search("序号").count == 4 }
+    assert(history.ocrText(for: samples[4]) == "序号2")
+    assert(history.ocrText(for: samples[1]) == "序号3")
+    assert(history.ocrText(for: samples[2]).isEmpty)
+    history.clear()
+}
+testOCRPriority()
+print("PASS: 新复制和可见图片优先，删除取消待识别图片")

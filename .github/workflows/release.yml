@@ -1,40 +1,41 @@
 name: 构建与发布
-
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 已存在的版本标签，例如 v0.7.7
+        required: true
+        type: string
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
-  release:
-    name: 构建并发布
+  build:
     runs-on: macos-latest
-    # Secret 先映射到作业级环境变量，步骤的 if 才能读到（if 中不能直接使用 secrets）
-    env:
-      SHIYI_CERT_P12: ${{ secrets.SHIYI_CERT_P12 }}
-      SHIYI_CERT_PASSWORD: ${{ secrets.SHIYI_CERT_PASSWORD }}
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-
-      - name: 校验版本号
-        if: github.ref_type == 'tag'
-        run: |
-          VERSION="$(cat VERSION)"
-          if [ "v${VERSION}" != "${GITHUB_REF_NAME}" ]; then
-              echo "标签 ${GITHUB_REF_NAME} 与 VERSION (${VERSION}) 不一致，请修正后重新打标签"
-              exit 1
-          fi
-
-      # 未配置证书 Secret 时跳过此步，build.sh 会回退为 ad-hoc 签名
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 核对标签、提交和已有安装包
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/release-check.sh "$TAG" "$GITHUB_SHA" --assets
+      - run: bash test.sh
       - name: 导入签名证书
-        if: env.SHIYI_CERT_P12 != ''
+        env:
+          SHIYI_CERT_P12: ${{ secrets.SHIYI_CERT_P12 }}
+          SHIYI_CERT_PASSWORD: ${{ secrets.SHIYI_CERT_PASSWORD }}
         run: |
+          if [[ -z "$SHIYI_CERT_P12" ]]; then exit 0; fi
+          echo "SHIYI_REQUIRE_SIGNING=1" >> "$GITHUB_ENV"
+          trap 'rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/cert.cer"' EXIT
           KEYCHAIN="$RUNNER_TEMP/build.keychain"
           KEYCHAIN_PASSWORD="$(openssl rand -hex 16)"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
@@ -47,23 +48,37 @@ jobs:
           # 自签名证书需加入信任链，否则 find-identity 视为无效身份，codesign 不会使用
           openssl pkcs12 -in "$RUNNER_TEMP/cert.p12" -nokeys -clcerts -passin "pass:$SHIYI_CERT_PASSWORD" -legacy -out "$RUNNER_TEMP/cert.cer"
           sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$RUNNER_TEMP/cert.cer"
-          security find-identity -v -p codesigning
+      - run: bash build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-dmg
+          path: build/shiyi-*.dmg
+          if-no-files-found: error
+          retention-days: 1
 
-      - name: 运行测试
-        run: bash test.sh
-
-      - name: 构建
-        run: bash build.sh
-
-      - name: 发布 Release
+  publish:
+    needs: build
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-dmg
+          path: build
+      - name: 复核版本并发布
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION="$(cat VERSION)"
-          if gh release view "v${VERSION}" >/dev/null 2>&1; then
-              echo "Release v${VERSION} 已存在，跳过创建，仅重新上传 DMG"
-              gh release upload "v${VERSION}" --clobber "build/shiyi-${VERSION}.dmg"
+          state=$(bash scripts/release-check.sh "$TAG" "$GITHUB_SHA" --assets)
+          file="build/shiyi-$(cat VERSION).dmg"
+          hdiutil verify -quiet "$file"
+          if [[ "$state" == existing ]]; then
+            gh release upload "$TAG" "$file"
           else
-              gh release create "v${VERSION}" \
-                  --title "拾遗 v${VERSION}" \
-                  --generate-notes \
-                  "build/shiyi-${VERSION}.dmg"
+            gh release create "$TAG" --verify-tag --title "拾遗 $TAG" --generate-notes "$file"
           fi

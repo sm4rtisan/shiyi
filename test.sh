@@ -6,7 +6,7 @@ mkdir -p "$PWD/build/module-cache"
 swiftc -target "$(uname -m)-apple-macosx12.0" -module-cache-path "$PWD/build/module-cache" \
     Sources/Core/*.swift \
     Sources/System/*.swift \
-    Sources/UI/{ImageCanvas,ImageViewer,ImageText,ImagePin,Appearance,Icons}.swift \
+    Sources/UI/{ImageCanvas,ImageViewer,ImageText,ImagePin,PinContextMenu,Appearance,Icons}.swift \
     Tests/main.swift \
     -o "$PWD/build/test-clipboard" \
     -framework Carbon -framework Vision -Xlinker -weak_framework -Xlinker VisionKit

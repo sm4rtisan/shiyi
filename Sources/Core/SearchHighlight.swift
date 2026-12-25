@@ -82,6 +82,16 @@ enum SearchHighlight {
         match(in: text, query: query)?.ranges ?? []
     }
 
+    static func preview(_ body: String, query: String) -> String {
+        let prefix = body.prefix(50_000)
+        guard prefix.endIndex != body.endIndex, !query.isEmpty,
+              let hit = match(in: body, query: query, positions: true)?.ranges.first,
+              hit.location + hit.length > prefix.utf16.count else { return String(prefix) }
+        let text = body as NSString
+        let start = text.rangeOfComposedCharacterSequence(at: max(0,hit.location - 24)).location
+        return "…" + String(text.substring(from:start).prefix(50_000))
+    }
+
     static func snippet(in text: String, query: String) -> String? {
         guard let hit = match(in: text, query: query), let first = hit.ranges.first else { return nil }
         let ns = text as NSString

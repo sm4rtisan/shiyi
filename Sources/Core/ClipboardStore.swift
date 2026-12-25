@@ -219,12 +219,31 @@ final class ClipboardStore {
         (365, "一年"),
     ]
     private let defaults: UserDefaults
-    private var kindCounts: [ClipKind: Int]?
+    private var kinds: [String: ClipKind] = [:]
+    private func category(_ item: ClipItem) -> ClipKind {
+        if let cached = kinds[item.fingerprint] { return cached }
+        let value = item.kind
+        kinds[item.fingerprint] = value
+        return value
+    }
+    private var sortedHistory: [ClipItem]?
+    private var categories: [ClipKind: [ClipItem]]?
+    private func ordered(_ kind: ClipKind?) -> [ClipItem] {
+        if sortedHistory == nil {
+            sortedHistory = items.sorted { a,b in
+                if a.isPinned != b.isPinned { return a.isPinned }
+                return a.date > b.date
+            }
+        }
+        guard let kind else { return sortedHistory! }
+        if categories == nil { categories = Dictionary(grouping: sortedHistory!, by: category) }
+        return categories?[kind] ?? []
+    }
     private(set) var items: [ClipItem] {
-        didSet { kindCounts = nil }
+        didSet { sortedHistory = nil; categories = nil }
     }
     /// 拼音首字母按内容指纹缓存：单次转换约 1.4ms，不缓存时每次按键都要全量重算
-    private var pinyinCache: [String: [String]] = [:]
+    private var pinyinCache: [String: [SearchField]] = [:]
     /// 图片 OCR 文字按内容指纹缓存，并单独持久化，不改动 ClipItem 结构
     private var imageOCRCache: [String: String] = [:]
     private final class OCRJob {
@@ -304,8 +323,9 @@ final class ClipboardStore {
         inserted.isPinned = wasPinned
         items.insert(inserted, at: 0)
         pinyinCache.removeValue(forKey: fingerprint)
-        if inserted.kind == .image {
-            scheduleImageOCR(for: inserted)
+        kinds.removeValue(forKey: fingerprint)
+        if category(inserted) == .image {
+            scheduleImageOCR(for: inserted, priority: .veryHigh)
         }
         trim(changed: true)
     }
@@ -322,23 +342,21 @@ final class ClipboardStore {
     func remove(fingerprint: String) {
         items.removeAll { $0.fingerprint == fingerprint }
         pinyinCache.removeValue(forKey: fingerprint)
+        kinds.removeValue(forKey: fingerprint)
         jobs.removeValue(forKey: fingerprint)?.cancel()
         if imageOCRCache.removeValue(forKey: fingerprint) != nil { saveOCRCache() }
         save(immediate: true)
     }
     /// 某类型的记录数，kind 为 nil 时统计全部
     func count(for kind: ClipKind?) -> Int {
-        guard let kind else { return items.count }
-        if kindCounts == nil {
-            kindCounts = items.reduce(into: [:]) { $0[$1.kind, default: 0] += 1 }
-        }
-        return kindCounts?[kind] ?? 0
+        kind == nil ? items.count : ordered(kind).count
     }
     /// 清空全部历史
     func clear() {
         for job in jobs.values { job.cancel() }
         jobs.removeAll()
         items.removeAll()
+        kinds.removeAll()
         pinyinCache.removeAll()
         imageOCRCache.removeAll()
         saveOCRCache()
@@ -355,7 +373,7 @@ final class ClipboardStore {
     }
     /// 后台预热历史图片的文字识别索引（每张图仅识别一次并持久化）
     func prewarmImageOCR() {
-        for item in items where item.kind == .image {
+        for item in ordered(.image) {
             scheduleImageOCR(for: item)
         }
     }
@@ -375,10 +393,21 @@ final class ClipboardStore {
         return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
     /// 每次失败用新请求重试，删除后即使重新复制同一张图，也不会接收旧任务的结果。
-    private func scheduleImageOCR(for item: ClipItem, retries: Int = 2) {
+    func prioritizeOCR(_ item: ClipItem) {
+        if let work = jobs[item.fingerprint]?.work, work.queuePriority == .normal {
+            work.queuePriority = .high
+        }
+    }
+
+    private func scheduleImageOCR(for item: ClipItem, retries: Int = 2, priority: Operation.QueuePriority = .normal) {
         let key = item.fingerprint
-        guard imageOCRCache[key] == nil, jobs[key] == nil else { return }
+        guard imageOCRCache[key] == nil else { return }
+        if let existing = jobs[key] {
+            if priority.rawValue > existing.work.queuePriority.rawValue { existing.work.queuePriority = priority }
+            return
+        }
         let job = OCRJob()
+        job.work.queuePriority = priority
         jobs[key] = job
         job.work.addExecutionBlock { [weak self, weak job, recognize] in
             guard let job, !job.work.isCancelled else { return }
@@ -387,7 +416,7 @@ final class ClipboardStore {
                 guard let self, self.jobs[key] === job else { return }
                 self.jobs.removeValue(forKey: key)
                 guard let text else {
-                    if retries > 0 { self.scheduleImageOCR(for: item, retries: retries - 1) }
+                    if retries > 0 { self.scheduleImageOCR(for: item, retries: retries - 1, priority: job.work.queuePriority) }
                     return
                 }
                 self.imageOCRCache[key] = text
@@ -405,33 +434,25 @@ final class ClipboardStore {
         let snapshot = items
         let ocrSnapshot = imageOCRCache
         let known = Set(pinyinCache.keys)
-        let sources = Dictionary(uniqueKeysWithValues: snapshot.map { ($0.fingerprint, $0.source) })
+        let dates = Dictionary(snapshot.map { ($0.fingerprint, $0.date) }, uniquingKeysWith: { first, _ in first })
         DispatchQueue.global(qos: .utility).async {
-            var computed: [String: [String]] = [:]
+            var computed: [String: [SearchField]] = [:]
             for item in snapshot where !known.contains(item.fingerprint) {
-                computed[item.fingerprint] = Self.computePinyinInitials(for: item, ocrText: ocrSnapshot[item.fingerprint] ?? "")
+                computed[item.fingerprint] = SearchField.prepare(for: item, ocrText: ocrSnapshot[item.fingerprint] ?? "")
             }
             DispatchQueue.main.async {
                 for item in self.items where self.pinyinCache[item.fingerprint] == nil {
-                    guard item.source == sources[item.fingerprint], self.imageOCRCache[item.fingerprint] == ocrSnapshot[item.fingerprint] else { continue }
+                    guard item.date == dates[item.fingerprint], self.imageOCRCache[item.fingerprint] == ocrSnapshot[item.fingerprint] else { continue }
                     self.pinyinCache[item.fingerprint] = computed[item.fingerprint]
                 }
                 completion?()
             }
         }
     }
-    private static func fields(_ item: ClipItem, _ ocr: String) -> [String] {
-        [item.text, ocr, item.source] + item.files.map { $0.lastPathComponent }
-    }
-
-    private static func computePinyinInitials(for item: ClipItem, ocrText: String) -> [String] {
-        fields(item, ocrText).map(SearchHighlight.initials)
-    }
-
-    private func pinyinInitials(of item: ClipItem) -> [String] {
+    private func pinyinInitials(of item: ClipItem) -> [SearchField] {
         let key = item.fingerprint
         if let cached = pinyinCache[key] { return cached }
-        let value = Self.computePinyinInitials(for: item, ocrText: ocrText(for: item))
+        let value = SearchField.prepare(for: item, ocrText: imageOCRCache[key] ?? "")
         pinyinCache[key] = value
         return value
     }
@@ -458,6 +479,7 @@ final class ClipboardStore {
         guard changed || removed else { return }
         if removed {
             let keys = Set(remaining.map(\.fingerprint))
+            kinds = kinds.filter { keys.contains($0.key) }
             pinyinCache = pinyinCache.filter { keys.contains($0.key) }
             for key in jobs.keys.filter({ !keys.contains($0) }) {
                 jobs.removeValue(forKey: key)?.cancel()
@@ -526,24 +548,14 @@ final class ClipboardStore {
     }
     func search(_ query: String, kind: ClipKind? = nil) -> [ClipItem] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        var results: [(item: ClipItem, rank: Int)] = []
-        for item in items where kind == nil || item.kind == kind {
-            if q.isEmpty { results.append((item, 0)); continue }
-            let fields = Self.fields(item, ocrText(for: item))
-            let initials = pinyinInitials(of: item)
-            var best: Int?
-            for (field, letters) in zip(fields, initials) {
-                if let hit = SearchHighlight.match(in: field, query: q, prepared: letters, positions: false) {
-                    best = min(best ?? Int.max, hit.rank.rawValue)
-                    if best == 0 { break }
-                }
+        let rows = ordered(kind)
+        guard !q.isEmpty else { return rows }
+        var groups = Array(repeating: [ClipItem](), count: 6)
+        for item in rows {
+            if let rank = SearchField.bestRank(in: pinyinInitials(of: item), query: q) {
+                groups[(item.isPinned ? 0 : 3) + rank].append(item)
             }
-            if let best { results.append((item, best)) }
         }
-        return results.sorted { a, b in
-            if a.item.isPinned != b.item.isPinned { return a.item.isPinned }
-            if a.rank != b.rank { return a.rank < b.rank }
-            return a.item.date > b.item.date
-        }.map { $0.item }
+        return groups.flatMap { $0 }
     }
 }

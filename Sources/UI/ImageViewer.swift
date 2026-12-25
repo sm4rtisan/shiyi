@@ -3,7 +3,7 @@ import Cocoa
 import VisionKit
 #endif
 
-/// 直接使用详情里的图片，缩放和触控板滚动交给 AppKit；macOS 13+ 支持实况文本识别与框选复制。
+/// 直接使用原图，缩放和触控板滚动交给 AppKit；macOS 13+ 支持实况文本识别与框选复制。
 final class ImageViewerPanel: NSWindow {
     private var liveTextController: ImageTextActions?
     private let actionBar = OCRFloatingBar()

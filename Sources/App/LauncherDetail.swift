@@ -1,11 +1,34 @@
 import Cocoa
 
 extension Launcher {
+    var selectedOriginalImage: NSImage? {
+        guard clipboardResults.indices.contains(table.selectedRow) else { return nil }
+        return clipboardResults[table.selectedRow].image
+    }
+
+    func loadSelectedThumbnail() {
+        guard clipboardResults.indices.contains(table.selectedRow) else { return }
+        let item = clipboardResults[table.selectedRow]
+        guard item.kind == .image else { return }
+        clipboard.prioritizeOCR(item)
+        let size = previewImage.bounds.size
+        let pixels = Int(ceil(max(size.width, size.height) * panel.backingScaleFactor))
+        imageLoader.load(item, pixels: pixels) { [weak self] image in
+            guard let self else { return }
+            self.previewImage.image = image
+            if image == nil {
+                self.previewImage.isHidden = true
+                self.previewScroll.isHidden = false
+                self.preview.string = "无法读取图片"
+            }
+        }
+    }
+
     /// 贴屏开关：未贴屏则把选中的图片贴到屏幕（可拖动、右键菜单控制），已贴屏则取消贴屏
     func pinSelectedImage() {
         guard clipboardResults.indices.contains(table.selectedRow),
               clipboardResults[table.selectedRow].kind == .image,
-              let image = previewImage.image else {
+              let image = selectedOriginalImage else {
             flashFooter("仅图片记录可贴屏")
             return
         }
@@ -47,7 +70,7 @@ extension Launcher {
     func layoutDetailHeader() {
         let detailW = detailPane.bounds.width
         let hasSelection = clipboardResults.indices.contains(table.selectedRow)
-        let isImage = hasSelection && previewImage.image != nil
+        let isImage = hasSelection && clipboardResults[table.selectedRow].kind == .image
         let actions = isImage ? [pinBtn, quickCopyBtn, screenPinBtn] : [pinBtn, quickCopyBtn]
         let right = PanelLayout.placeActions(actions, width: detailW)
         let headerContentW = max(0, right - 14)
@@ -62,6 +85,7 @@ extension Launcher {
     /// 刷新右侧详情：徽章、操作按钮、预览内容（图片、颜色、文本）与搜索高亮
     func updatePreview() {
         let p = themeStore.palette
+        imageLoader.cancel()
         detailBadgesWrap.subviews.forEach { $0.removeFromSuperview() }
 
         guard clipboardResults.indices.contains(table.selectedRow) else {
@@ -156,10 +180,11 @@ extension Launcher {
         previewTagLabel.stringValue = item.previewTag
         layoutPreviewTag()
 
-        let image = item.kind == .image ? item.image : nil
-        previewImage.image = image
-        previewImage.isHidden = image == nil
-        previewScroll.isHidden = image != nil
+        let isImage = kind == .image
+        previewImage.image = nil
+        previewImage.isHidden = !isImage
+        previewScroll.isHidden = isImage
+        if isImage { loadSelectedThumbnail() }
 
         if item.kind == .color, let color = parseHexColor(item.text) {
             colorSwatch.fillColor = color
@@ -173,20 +198,22 @@ extension Launcher {
         if item.kind == .file {
             body = item.files.map { $0.path + (FileManager.default.fileExists(atPath: $0.path) ? "" : "（文件已移动或删除）") }.joined(separator: "\n")
         }
-        if body.isEmpty && image == nil {
+        if body.isEmpty && !isImage {
             body = "保留原始格式，回车可直接粘贴。⌥↵ 可粘贴为纯文本。"
         }
         // 整体替换文字和样式，避免沿用上一次搜索的首字符背景色。
-        let display = image == nil ? String(body.prefix(50_000)) : ""
+        let query = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let display = isImage ? "" : SearchHighlight.preview(body, query: query)
         preview.textStorage?.setAttributedString(highlightedString(display, base: [
             .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
             .foregroundColor: p.textPrimary
         ], highlight: p.accent, ranges: kind == .file ? fileRanges(item, display: display, paths: true) : nil))
+        preview.scrollToBeginningOfDocument(nil)
         preview.frame = NSRect(x: 0, y: 0, width: previewScroll.bounds.width, height: previewScroll.bounds.height)
         layoutDetailHeader()
         pinBtn.isHidden = false
         quickCopyBtn.isHidden = false
-        screenPinBtn.isHidden = image == nil
+        screenPinBtn.isHidden = !isImage
         refreshScreenPinButton()
     }
 

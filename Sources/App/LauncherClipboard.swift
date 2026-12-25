@@ -84,7 +84,7 @@ extension Launcher {
         }
     }
 
-    /// 定时轮询系统剪贴板（0.7 秒），有变化且允许记录时入库
+    /// 定时轮询系统剪贴板（0.2 秒），有变化且允许记录时入库
     func pollClipboard() {
         let board = NSPasteboard.general
         guard board.changeCount != lastChange else { return }

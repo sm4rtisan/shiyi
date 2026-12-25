@@ -6,7 +6,14 @@ VERSION="$(cat VERSION 2>/dev/null || echo 0.1.0)"
 APP="$PWD/build/拾遗.app"
 DMG="$PWD/build/shiyi-$VERSION.dmg"
 RESOURCES="$APP/Contents/Resources"
-rm -rf "$APP" "$DMG"
+if [[ "${1:-}" == "--check" ]]; then
+    APP="$PWD/build/check.app"
+    RESOURCES="$APP/Contents/Resources"
+    rm -rf "$APP"
+else
+    SIGN_ID=$(bash scripts/signing-identity.sh)
+    rm -rf "$APP" "$DMG"
+fi
 mkdir -p "$APP/Contents/MacOS" "$RESOURCES" "$PWD/build/module-cache"
 
 swiftc -target "$(uname -m)-apple-macosx12.0" -module-cache-path "$PWD/build/module-cache" \
@@ -16,6 +23,11 @@ swiftc -target "$(uname -m)-apple-macosx12.0" -module-cache-path "$PWD/build/mod
     Sources/UI/*.swift \
     -o "$APP/Contents/MacOS/ShiyiLauncher" \
     -framework Cocoa -framework Carbon -framework Vision -Xlinker -weak_framework -Xlinker VisionKit
+
+binary="$APP/Contents/MacOS/ShiyiLauncher"
+lipo -verify_arch "$(uname -m)" "$binary"
+echo "构建架构 $(lipo -archs "$binary")"
+if [[ "${1:-}" == "--check" ]]; then exit 0; fi
 
 TMP_ICON_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_ICON_DIR"' EXIT
@@ -48,13 +60,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
-# 优先用固定签名的自签名证书（保证辅助功能授权在重建后仍有效），无证书时回退 ad-hoc
-SIGN_ID="shiyi-dev"
-if ! security find-identity -v -p codesigning | grep -q "shiyi-dev"; then
-    SIGN_ID="-"
-    printf '提示：未找到 shiyi-dev 证书，使用 ad-hoc 签名（重装后需重新授权辅助功能）\n'
-fi
 codesign --force --sign "$SIGN_ID" "$APP"
+
+codesign --verify --deep --strict "$APP"
 
 # 打包 DMG
 STAGING="$(mktemp -d)"
@@ -63,5 +71,6 @@ cp -R "$APP" "$STAGING/"
 ln -s /Applications "$STAGING/Applications"
 hdiutil create -volname "拾遗 $VERSION" -srcfolder "$STAGING" -ov -format UDZO -quiet "$DMG"
 
+hdiutil verify -quiet "$DMG"
 printf '已生成：%s\n' "$APP"
 printf '已生成：%s\n' "$DMG"

@@ -84,6 +84,25 @@ extension Launcher {
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
                 context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!)
         }
+        key(48, "\t", .shift)
+        assert(activeKind == ClipKind.nextFilter(after: nil))
+        selectFilterKind(nil)
+        let sample = ClipItem(payloads: [[NSPasteboard.PasteboardType.string.rawValue: Data("追加样本".utf8)]],
+                              date: Date(), source: "Test")
+        let selected = clipboardResults[table.selectedRow].fingerprint
+        clipboard.record(sample)
+        filter()
+        assert(clipboardResults[table.selectedRow].fingerprint == selected)
+        table.selectRowIndexes(IndexSet(integer: clipboardResults.firstIndex { $0.fingerprint == sample.fingerprint }!), byExtendingSelection: false)
+        toggleCurrentPin()
+        assert(clipboardResults[table.selectedRow].isPinned && preview.string == sample.text)
+        deleteSelected()
+        assert(table.numberOfRows == clipboardResults.count)
+        undoDelete()
+        assert(table.numberOfRows == clipboardResults.count && clipboardResults.first?.fingerprint == sample.fingerprint)
+        clipboard.remove(fingerprint: sample.fingerprint)
+        filter()
+        clearFooterWarning()
         let original = panel.frame
         for size in [panel.minSize, panel.maxSize] {
             panel.setContentSize(size)
