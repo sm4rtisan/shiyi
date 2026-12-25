@@ -11,7 +11,7 @@ protocol SettingsWindowDelegate: AnyObject {
     /// 设置变更后同步列表
     func settingsDidUpdateClipboardOptions()
     /// 用户在设置页确认清空历史
-    func settingsDidClearHistory()
+    @discardableResult func settingsDidClearHistory() -> Bool
     /// 录制快捷键期间暂停呼出热键
     func settingsDidPauseHotKey()
     /// 试探注册新组合，返回是否可用
@@ -25,8 +25,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     unowned let delegate: SettingsWindowDelegate
     let themeStore: ThemeStore
     let window: NSWindow
-    private let glassView = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 516, height: 514))
-    private let rootView = StyledView(frame: NSRect(x: 0, y: 0, width: 516, height: 514))
+    private let glassView = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 516, height: 632))
+    private let rootView = StyledView(frame: NSRect(x: 0, y: 0, width: 516, height: 632))
 
     // Titlebar
     private let titlebar = StyledView(frame: NSRect(x: 0, y: 0, width: 516, height: 38))
@@ -74,8 +74,15 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let pasteRowDesc = makeLabel("回车或双击后粘贴到原应用", size: PanelFontSize.caption, weight: .regular)
     private let accessibilityPill = PillButton(frame: NSRect(x: 344, y: 0, width: 128, height: 22))
 
+    let storageCard = StyledView(frame: NSRect(x: 16, y: 458, width: 484, height: 108))
+    let storageTitle = makeLabel("", size: PanelFontSize.body, weight: .semibold)
+    let storageDetails = makeLabel("", size: PanelFontSize.caption, weight: .regular)
+    let storageRule = makeLabel("", size: PanelFontSize.caption, weight: .regular)
+    let limitMenu = NSPopUpButton(frame: NSRect(x: 360, y: 70, width: 114, height: 26))
+    let cacheButton = PillButton(frame: NSRect(x: 376, y: 10, width: 96, height: 26))
+
     // Footer
-    private let footer = StyledView(frame: NSRect(x: 0, y: 460, width: 516, height: 54))
+    private let footer = StyledView(frame: NSRect(x: 0, y: 578, width: 516, height: 54))
     private let footerLine = StyledView(frame: NSRect(x: 16, y: 0, width: 484, height: 0.5))
     private let privacyNote = NSTextField(wrappingLabelWithString: "记录仅保存在本机。默认跳过标记为敏感的内容；需在系统设置中开启辅助功能权限方可自动粘贴。")
     private let clearBtn = PillButton(frame: NSRect(x: 390, y: 13, width: 110, height: 28))
@@ -91,7 +98,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         self.delegate = delegate
         self.themeStore = themeStore
         self.window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 516, height: 514),
+            contentRect: NSRect(x: 0, y: 0, width: 516, height: 632),
             styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -252,6 +259,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             self.refreshAccessibilityUI()
         }
 
+        rootView.addSubview(storageCard)
+        setupStorageCard()
+
         // Footer
         rootView.addSubview(footer)
         footer.addSubview(footerLine)
@@ -308,7 +318,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         pageTitle.textColor = p.textPrimary
         pageSub.textColor = p.textMuted
 
-        for section in [section1, section2] {
+        for section in [section1, section2, storageCard] {
             section.fillColor = p.cardGlassFill
             section.borderColor = p.borderSubtle
         }
@@ -340,6 +350,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         resetDeleteHotKeyBtn.normalTextColor = p.textSecondary
         resetDeleteHotKeyBtn.hoverTextColor = p.textPrimary
 
+        clearBtn.isEnabled = delegate.clipboardStore.storageError == nil
+        refreshStorage()
         footer.fillColor = .clear
         footerLine.fillColor = p.separator
         privacyNote.textColor = p.textMuted
@@ -439,8 +451,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             }
         } else {
             clearConfirming = false
-            delegate.settingsDidClearHistory()
-            clearBtn.label.stringValue = "已清空 ✓"
+            let cleared = delegate.settingsDidClearHistory()
+            refreshStorage()
+            clearBtn.label.stringValue = cleared ? "已清空 ✓" : "未完全清空"
             clearTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) { [weak self] _ in
                 self?.clearBtn.label.stringValue = "清空历史..."
             }
@@ -461,5 +474,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     func windowDidBecomeKey(_ notification: Notification) {
         refreshLaunchAtLogin()
         refreshAccessibilityUI()
+        refreshStorage()
     }
 }

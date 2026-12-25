@@ -38,19 +38,26 @@ struct ClipTimestamp {
 }
 
 /// 一条剪贴板记录：各格式的原始数据、时间、来源，以及置顶状态；fingerprint 用于去重
-struct ClipItem: Codable {
+struct ClipItem {
     let payloads: [[String: Data]]
     let date: Date
     let source: String
     var isPinned: Bool
     let fingerprint: String
+    let missingImage: Bool
+    private let storedKind: ClipKind?
+    let size: Int
 
-    init(payloads: [[String: Data]], date: Date, source: String, isPinned: Bool = false) {
+    init(payloads: [[String: Data]], date: Date, source: String, isPinned: Bool = false,
+         storedID: String? = nil, storedSize: Int? = nil, missingImage: Bool = false, storedKind: ClipKind? = nil) {
         self.payloads = payloads
         self.date = date
         self.source = source
         self.isPinned = isPinned
-        fingerprint = Self.fingerprint(for: payloads)
+        self.missingImage = missingImage
+        self.storedKind = storedKind
+        size = storedSize ?? payloads.reduce(0) { $0 + $1.values.reduce(0) { $0 + $1.count } }
+        fingerprint = storedID ?? Self.fingerprint(for: payloads)
     }
 
     var text: String {
@@ -71,6 +78,7 @@ struct ClipItem: Codable {
         return nil
     }
     var kind: ClipKind {
+        if let storedKind { return storedKind }
         if !files.isEmpty { return .file }
         if payloads.contains(where: { $0[NSPasteboard.PasteboardType.png.rawValue] != nil || $0[NSPasteboard.PasteboardType.tiff.rawValue] != nil }) { return .image }
         if payloads.contains(where: { $0[NSPasteboard.PasteboardType.color.rawValue] != nil }) { return .color }
@@ -111,7 +119,6 @@ struct ClipItem: Codable {
         case .other: return "其他格式"
         }
     }
-    var size: Int { payloads.reduce(0) { $0 + $1.values.reduce(0) { $0 + $1.count } } }
     /// 每条记录仅计算一次。没有核心格式时也要按实际内容区分记录。
     private static func fingerprint(for payloads: [[String: Data]]) -> String {
         let text = NSPasteboard.PasteboardType.string.rawValue
@@ -135,6 +142,7 @@ struct ClipItem: Codable {
     }
     /// 把全部原始格式写回剪贴板
     @discardableResult func restore(to board: NSPasteboard) -> Bool {
+        guard !missingImage else { return false }
         let entries = payloads.map { payload -> NSPasteboardItem in
             let item = NSPasteboardItem()
             for (type, data) in payload { item.setData(data, forType: .init(type)) }
@@ -199,16 +207,13 @@ struct ClipItem: Codable {
         return clip
     }
 }
-/// 历史记录仓库：入库去重、过期清理、检索与持久化（UserDefaults）
+/// 历史记录仓库：入库去重、过期清理、检索与持久化（SQLite）
 final class ClipboardStore {
     static let defaultRetentionDays = 30
     /// UserDefaults 中的键名
     private enum StorageKey {
-        static let items = "clipboardItems"
         static let enabled = "clipboardEnabled"
         static let retentionDays = "clipboardRetentionDays"
-        static let imageOCR = "clipboardImageOCR"
-        static let separateOCRFailures = "ocrDistinguishesFailures"
     }
     static let retentionOptions: [(days: Int, title: String)] = [
         (7, "7 天"),
@@ -256,10 +261,6 @@ final class ClipboardStore {
     }
     private var jobs: [String: OCRJob] = [:]
     private let recognize: (NSImage, VNRecognizeTextRequest) -> String?
-    private let historyWrites = DispatchQueue(label: "com.shiyi.history-save", qos: .utility)
-    private var pendingHistory: DispatchWorkItem?
-    private let writes = DispatchQueue(label: "com.shiyi.ocr-save", qos: .utility)
-    private var pendingSave: DispatchWorkItem?
     private let ocrQueue: OperationQueue = {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
@@ -276,91 +277,122 @@ final class ClipboardStore {
         get { let value = defaults.integer(forKey: StorageKey.retentionDays); return value > 0 ? min(value, 365) : Self.defaultRetentionDays }
         set { defaults.set(max(1, min(newValue, 365)), forKey: StorageKey.retentionDays); trim() }
     }
-    /// 读取已保存的记录并清理过期项
-    init(defaults: UserDefaults = .standard,
+    let location: HistoryLocation
+    private(set) var database: HistoryDatabase?
+    private(set) var storageError: String?
+    var onStorageError: ((String) -> Void)?
+    var onCacheClear: (() -> Void)?
+    var historyLimit: Int {
+        let mb = defaults.integer(forKey: "historyLimitMB")
+        return ((20...10000).contains(mb) ? mb : 100) * 1_000_000
+    }
+
+    init(defaults: UserDefaults, location: HistoryLocation, exclusive: Bool = true,
          recognize: @escaping (NSImage, VNRecognizeTextRequest) -> String? = ClipboardStore.recognizeText) {
         self.recognize = recognize
         self.defaults = defaults
+        self.location = location
         items = []
-        if let data = defaults.data(forKey: StorageKey.items), let saved = try? PropertyListDecoder().decode([ClipItem].self, from: data) { items = saved }
-        if let data = defaults.data(forKey: StorageKey.imageOCR),
-           let saved = try? PropertyListDecoder().decode([String: String].self, from: data) {
-            // 老版本空值也可能是失败，升级后仅重新识别这部分图片。
-            let keys = Set(items.map(\.fingerprint))
-            let keepEmpty = defaults.bool(forKey: StorageKey.separateOCRFailures)
-            imageOCRCache = saved.filter { keys.contains($0.key) && (keepEmpty || !$0.value.isEmpty) }
-            if imageOCRCache.count != saved.count { saveOCRCache() }
+        do {
+            let db = try HistoryDatabase(location, exclusive: exclusive)
+            let snapshot = try db.read()
+            database = db
+            items = snapshot.items
+            imageOCRCache = snapshot.ocr
+            trim()
+        } catch HistoryFailure.busy {
+            pause("历史目录不可用或已被占用，已暂停写入")
+        } catch {
+            pause("历史读取失败，已暂停写入。请检查文件权限和版本后重启")
         }
-        defaults.set(true, forKey: StorageKey.separateOCRFailures)
-        trim()
     }
+
+    private func pause(_ message: String) {
+        storageError = message
+        for job in jobs.values { job.cancel() }
+        jobs.removeAll()
+        onStorageError?(message)
+    }
+
+    private func write(_ action: (HistoryDatabase) throws -> Void) -> Bool {
+        guard storageError == nil, let database else { return false }
+        do { try action(database); return true }
+        catch {
+            pause("保存失败，已暂停写入。请检查磁盘空间和权限后重启")
+            return false
+        }
+    }
+
     /// 入库：同内容去重后放到最前，保留原有的置顶状态，随后清理超限记录
     func record(_ item: ClipItem) {
-        guard enabled, item.size <= 20_000_000 else { return }
+        guard storageError == nil, enabled, item.size <= 20_000_000 else { return }
         insert(item)
     }
 
-    enum RestoreResult { case restored, alreadyPresent, expired, full }
+    enum RestoreResult { case restored, alreadyPresent, expired, full, unavailable }
 
     func restoreDeleted(_ item: ClipItem) -> RestoreResult {
         guard !items.contains(where: { $0.fingerprint == item.fingerprint }) else { return .alreadyPresent }
         if !item.isPinned {
             guard item.date > retentionCutoff(from: Date()) else { return .expired }
             let used = items.reduce(0) { $0 + ($1.isPinned ? 0 : $1.size) }
-            guard used + item.size <= Self.historyLimit else { return .full }
+            guard used + item.size <= historyLimit else { return .full }
         }
-        insert(item)
+        guard !item.missingImage, insert(item) else { return .unavailable }
         return .restored
     }
 
-    private static let historyLimit = 100_000_000
-
-    private func insert(_ item: ClipItem) {
-        let fingerprint = item.fingerprint
-        let wasPinned = item.isPinned || items.contains { $0.fingerprint == fingerprint && $0.isPinned }
-        items.removeAll { $0.fingerprint == fingerprint }
-        var inserted = item
-        inserted.isPinned = wasPinned
-        items.insert(inserted, at: 0)
-        pinyinCache.removeValue(forKey: fingerprint)
-        kinds.removeValue(forKey: fingerprint)
-        if category(inserted) == .image {
-            scheduleImageOCR(for: inserted, priority: .veryHigh)
-        }
-        trim(changed: true)
-    }
     @discardableResult
-    /// 切换置顶状态，返回切换后的状态
+    private func insert(_ item: ClipItem) -> Bool {
+        let key = item.fingerprint
+        var next = items
+        var inserted = item
+        if let index = next.firstIndex(where: { $0.fingerprint == key }) {
+            let previous = next.remove(at: index)
+            inserted.isPinned = item.isPinned || previous.isPinned
+        }
+        let position = next.firstIndex { $0.date <= item.date } ?? next.endIndex
+        next.insert(inserted, at: position)
+        let removed = removals(in: next, limit: historyLimit, now: Date())
+        let kept = !removed.contains(key)
+        guard write({ try $0.commit(put: kept ? inserted : nil, remove: removed) }) else { return false }
+        apply(next, removing: removed)
+        pinyinCache[key] = nil
+        kinds[key] = nil
+        if kept && category(inserted) == .image { scheduleImageOCR(for: inserted, priority: .veryHigh) }
+        return kept
+    }
+
+    @discardableResult
     func togglePin(fingerprint: String, now: Date = Date()) -> Bool {
         guard let idx = items.firstIndex(where: { $0.fingerprint == fingerprint }) else { return false }
-        items[idx].isPinned.toggle()
-        let pinned = items[idx].isPinned
-        trim(now: now, changed: true)
-        return pinned
+        var next = items
+        next[idx].isPinned.toggle()
+        let removed = removals(in: next, limit: historyLimit, now: now)
+        let pin = removed.contains(fingerprint) ? nil : next[idx]
+        guard write({ try $0.commit(pin: pin, remove: removed) }) else { return items[idx].isPinned }
+        apply(next, removing: removed)
+        return pin?.isPinned ?? false
     }
-    /// 按指纹删除单条记录
-    func remove(fingerprint: String) {
-        items.removeAll { $0.fingerprint == fingerprint }
-        pinyinCache.removeValue(forKey: fingerprint)
-        kinds.removeValue(forKey: fingerprint)
-        jobs.removeValue(forKey: fingerprint)?.cancel()
-        if imageOCRCache.removeValue(forKey: fingerprint) != nil { saveOCRCache() }
-        save(immediate: true)
+
+    @discardableResult
+    func remove(fingerprint: String) -> Bool {
+        guard write({ try $0.commit(remove: [fingerprint]) }) else { return false }
+        apply(items, removing: [fingerprint])
+        return true
     }
+
     /// 某类型的记录数，kind 为 nil 时统计全部
     func count(for kind: ClipKind?) -> Int {
         kind == nil ? items.count : ordered(kind).count
     }
     /// 清空全部历史
-    func clear() {
-        for job in jobs.values { job.cancel() }
-        jobs.removeAll()
-        items.removeAll()
-        kinds.removeAll()
-        pinyinCache.removeAll()
-        imageOCRCache.removeAll()
-        saveOCRCache()
-        save(immediate: true)
+    @discardableResult
+    func clear() -> Bool {
+        let keys = Set(items.map(\.fingerprint))
+        guard write({ try $0.commit(remove: keys) }) else { return false }
+        apply([], removing: keys)
+        return clearCache()
     }
 
     deinit {
@@ -401,7 +433,7 @@ final class ClipboardStore {
 
     private func scheduleImageOCR(for item: ClipItem, retries: Int = 2, priority: Operation.QueuePriority = .normal) {
         let key = item.fingerprint
-        guard imageOCRCache[key] == nil else { return }
+        guard !item.missingImage, storageError == nil, imageOCRCache[key] == nil else { return }
         if let existing = jobs[key] {
             if priority.rawValue > existing.work.queuePriority.rawValue { existing.work.queuePriority = priority }
             return
@@ -417,11 +449,12 @@ final class ClipboardStore {
                 self.jobs.removeValue(forKey: key)
                 guard let text else {
                     if retries > 0 { self.scheduleImageOCR(for: item, retries: retries - 1, priority: job.work.queuePriority) }
+                    else { _ = self.write { try $0.recognize(key, text: nil) } }
                     return
                 }
+                guard self.write({ try $0.recognize(key, text: text) }) else { return }
                 self.imageOCRCache[key] = text
                 self.pinyinCache.removeValue(forKey: key)
-                self.scheduleOCRSave()
                 if !text.isEmpty { self.onOCRUpdated?() }
             }
         }
@@ -468,84 +501,79 @@ final class ClipboardStore {
     private func retentionCutoff(from now: Date) -> Date {
         Calendar.current.date(byAdding: .day, value: -retentionDays, to: now) ?? now.addingTimeInterval(-Double(retentionDays) * 86_400)
     }
-    /// 清理超期与超量的记录，置顶记录豁免
-    private func trim(now: Date = Date(), changed: Bool = false) {
+    // items 始终按时间倒序排列。先排除过期项，再从最旧的未置顶项开始释放。
+    private func removals(in rows: [ClipItem], limit: Int, now: Date) -> Set<String> {
         let cutoff = retentionCutoff(from: now)
-        let pinned = items.filter { $0.isPinned }
         var bytes = 0
-        let kept = items.filter { !$0.isPinned && $0.date > cutoff }.prefix { item in bytes += item.size; return bytes <= Self.historyLimit }
-        let remaining = pinned + Array(kept)
-        let removed = remaining.count < items.count
-        guard changed || removed else { return }
-        if removed {
-            let keys = Set(remaining.map(\.fingerprint))
-            kinds = kinds.filter { keys.contains($0.key) }
-            pinyinCache = pinyinCache.filter { keys.contains($0.key) }
-            for key in jobs.keys.filter({ !keys.contains($0) }) {
-                jobs.removeValue(forKey: key)?.cancel()
-            }
-            let filteredOCR = imageOCRCache.filter { keys.contains($0.key) }
-            if filteredOCR.count != imageOCRCache.count {
-                imageOCRCache = filteredOCR
-                saveOCRCache()
+        var removed = Set<String>()
+        for item in rows where !item.isPinned {
+            if item.date <= cutoff { removed.insert(item.fingerprint) }
+            else { bytes += item.size }
+        }
+        if bytes > limit {
+            for item in rows.reversed() where !item.isPinned && item.date > cutoff {
+                removed.insert(item.fingerprint)
+                bytes -= item.size
+                if bytes <= limit { break }
             }
         }
-        items = remaining
-        save(immediate: removed)
+        return removed
     }
 
-    // 快速连续操作只保存最后一份快照。删除、清空及退出时等待写入完成。
-    private func save(immediate: Bool = false) {
-        pendingHistory?.cancel()
-        let snapshot = items
-        let work = DispatchWorkItem { [defaults] in
-            if snapshot.isEmpty {
-                defaults.removeObject(forKey: StorageKey.items)
-            } else if let data = try? PropertyListEncoder().encode(snapshot) {
-                defaults.set(data, forKey: StorageKey.items)
-            }
-        }
-        pendingHistory = work
-        if immediate {
-            historyWrites.sync(execute: work)
-            pendingHistory = nil
-        } else {
-            historyWrites.asyncAfter(deadline: .now() + .milliseconds(250), execute: work)
+    private func apply(_ rows: [ClipItem], removing keys: Set<String>) {
+        items = keys.isEmpty ? rows : rows.filter { !keys.contains($0.fingerprint) }
+        for key in keys {
+            jobs.removeValue(forKey: key)?.cancel()
+            kinds[key] = nil
+            pinyinCache[key] = nil
+            imageOCRCache[key] = nil
         }
     }
 
-    func flushHistory() {
-        pendingHistory?.wait()
-        pendingHistory = nil
+    private func trim(now: Date = Date()) {
+        let keys = removals(in: items, limit: historyLimit, now: now)
+        guard !keys.isEmpty, write({ try $0.commit(remove: keys) }) else { return }
+        apply(items, removing: keys)
     }
 
-    /// 连续识别时每秒至多提交一次快照，删除和退出时等待之前的写入结束。
-    private func scheduleOCRSave() {
-        guard pendingSave == nil else { return }
-        let work = DispatchWorkItem { [weak self] in self?.saveOCRCache(wait: false) }
-        pendingSave = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
-    }
-
-    func flushOCRCache() {
-        if pendingSave != nil { saveOCRCache() }
-        else { writes.sync {} }
-    }
-
-    private func saveOCRCache(wait: Bool = true) {
-        pendingSave?.cancel()
-        pendingSave = nil
-        let snapshot = imageOCRCache
-        let write = DispatchWorkItem { [defaults] in
-            if snapshot.isEmpty {
-                defaults.removeObject(forKey: StorageKey.imageOCR)
-            } else if let data = try? PropertyListEncoder().encode(snapshot) {
-                defaults.set(data, forKey: StorageKey.imageOCR)
-            }
+    var usage: StorageUsage {
+        func bytes(_ directory: URL) -> Int {
+            location.files(directory).reduce(0) { $0 + location.bytes($1) }
         }
-        writes.async(execute: write)
-        if wait { write.wait() }
+        return StorageUsage(images: bytes(location.images), other: bytes(location.directory),
+                            cache: bytes(location.cache), pinned: database?.pinnedBytes(items) ?? 0)
     }
+
+    struct LimitPlan: Equatable {
+        let mb: Int
+        let keys: Set<String>
+        let estimated: Int
+    }
+
+    func plan(limitMB: Int) -> LimitPlan {
+        let mb = max(20, min(limitMB, 10000))
+        let keys = removals(in: items, limit: mb * 1_000_000, now: Date())
+        let raw = items.reduce(0) { $0 + (keys.contains($1.fingerprint) ? $1.size : 0) }
+        let estimate = database?.estimatedBytes(removing: keys, raw: raw) ?? 0
+        return LimitPlan(mb: mb, keys: keys, estimated: estimate + (mb * 1_000_000 < historyLimit ? usage.cache : 0))
+    }
+
+    @discardableResult
+    func applyLimit(_ confirmed: LimitPlan) -> Bool {
+        guard storageError == nil, plan(limitMB: confirmed.mb) == confirmed else { return false }
+        if confirmed.mb * 1_000_000 < historyLimit && !clearCache() { return false }
+        guard write({ try $0.commit(remove: confirmed.keys) }) else { return false }
+        apply(items, removing: confirmed.keys)
+        defaults.set(confirmed.mb, forKey: "historyLimitMB")
+        return true
+    }
+
+    @discardableResult
+    func clearCache() -> Bool {
+        onCacheClear?()
+        do { try location.clearCache(); return true } catch { return false }
+    }
+
     func search(_ query: String, kind: ClipKind? = nil) -> [ClipItem] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let rows = ordered(kind)

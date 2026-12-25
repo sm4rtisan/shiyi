@@ -4,7 +4,10 @@ import Carbon
 /// 应用主控制器：持有面板、列表、详情与设置窗口，负责剪贴板轮询、快捷键和全部交互调度。面板内容视图是翻转坐标系（y 轴向下）
 final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate, SettingsWindowDelegate {
     let defaults = CommandLine.arguments.contains("--render-preview") ? UserDefaults(suiteName: "shiyi.design-preview")! : .standard
-    lazy var clipboard = ClipboardStore(defaults: defaults)
+    private let previewRoot = FileManager.default.temporaryDirectory.appendingPathComponent("shiyi-preview-" + UUID().uuidString)
+    lazy var historyLocation: HistoryLocation = CommandLine.arguments.contains("--render-preview")
+        ? .isolated(previewRoot) : .application
+    lazy var clipboard = ClipboardStore(defaults: defaults, location: historyLocation)
     lazy var hotKeyStore = HotKeyStore(defaults: defaults)
     lazy var deleteHotKeyStore = HotKeyStore(defaults: defaults, storageKey: "deleteHotKey", fallback: .deleteDefault)
     lazy var themeStore = ThemeStore(defaults: defaults)
@@ -22,7 +25,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         return value
     }
     var deletedItems: [ClipItem] = []
-    let imageLoader = ImagePreviewLoader()
+    lazy var imageLoader = ImagePreviewLoader(directory: historyLocation.cache)
     var pinnedImagePanels: [String: ImagePinPanel] = [:]
 
     var activeKind: ClipKind? = nil
@@ -115,6 +118,17 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
     /// 启动入口：构建面板与状态栏、注册热键、开始轮询，然后显示面板
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        if !CommandLine.arguments.contains("--render-preview"), let identifier = Bundle.main.bundleIdentifier,
+           NSRunningApplication.runningApplications(withBundleIdentifier: identifier).contains(where: {
+               $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated
+           }) {
+            let alert = NSAlert()
+            alert.messageText = "拾遗已在运行"
+            alert.informativeText = "切换版本前请先退出正在运行的拾遗。"
+            alert.runModal()
+            NSApp.terminate(nil)
+            return
+        }
         themeStore.onChange = { [weak self] in
             self?.applyTheme()
             self?.settingsController?.applyTheme()
@@ -122,6 +136,8 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         themeStore.startObservingSystem()
 
         setupPanel()
+        clipboard.onStorageError = { [weak self] message in self?.showFooterWarning(message) }
+        clipboard.onCacheClear = { [weak self] in self?.imageLoader.clear() }
         for name in [Notification.Name.NSCalendarDayChanged, .NSSystemTimeZoneDidChange] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.timestamps.removeAll()
@@ -156,6 +172,10 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
             .paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue
         if launchSource != keyAELaunchedAsLogInItem {
             show()
+        }
+        if clipboard.storageError == nil && !defaults.bool(forKey: "history080Notice") {
+            showFooterWarning("历史存储方式已更改，不迁移旧版历史。原有设置已保留。", isInfo: true)
+            defaults.set(true, forKey: "history080Notice")
         }
         if !registered {
             showFooterWarning("快捷键 \(hotKeyStore.shortcut.displayString) 被占用，可在设置中修改")
@@ -783,13 +803,14 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         footerDismissal = nil
         let p = themeStore.palette
         warningLabel.textColor = isInfo ? p.success : p.warning
-        warningLabel.stringValue = text
+        warningLabel.stringValue = clipboard.storageError ?? text
         warningLabel.isHidden = false
         shortcutsWrap.isHidden = true
     }
 
     /// 隐藏提示并恢复底栏键帽
     func clearFooterWarning() {
+        if let error = clipboard.storageError { showFooterWarning(error); return }
         footerDismissal?.cancel()
         footerDismissal = nil
         warningLabel.isHidden = true
@@ -819,6 +840,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
             panel.center()
             hasPositionedPanel = true
         }
+        if let error = clipboard.storageError { showFooterWarning(error) }
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(input)
         updateSearchFocusRing(focused: true)
@@ -842,8 +864,10 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
 
     /// 退出应用
     func applicationWillTerminate(_ notification: Notification) {
-        clipboard.flushHistory()
-        clipboard.flushOCRCache()
+        if CommandLine.arguments.contains("--render-preview") {
+            imageLoader.clear()
+            try? FileManager.default.removeItem(at: previewRoot)
+        }
     }
 
     @objc func quit() { NSApp.terminate(nil) }

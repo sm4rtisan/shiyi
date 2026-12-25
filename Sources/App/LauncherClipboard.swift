@@ -5,7 +5,7 @@ extension Launcher {
     func deleteSelected() {
         guard clipboardResults.indices.contains(table.selectedRow) else { return }
         let item = clipboardResults[table.selectedRow]
-        clipboard.remove(fingerprint: item.fingerprint)
+        guard clipboard.remove(fingerprint: item.fingerprint) else { return }
         deletedItems.append(item)
         if deletedItems.count > 10 { deletedItems.removeFirst(deletedItems.count - 10) }
         filter()
@@ -23,6 +23,9 @@ extension Launcher {
             flashFooter("相同内容已重新复制，已保留新记录", isInfo: true)
         case .expired:
             flashFooter("记录已过期，无法恢复")
+        case .unavailable:
+            deletedItems.append(item)
+            flashFooter("无法恢复，请检查历史文件")
         case .full:
             deletedItems.append(item)
             flashFooter("历史记录空间不足，清理后可重试")
@@ -49,13 +52,17 @@ extension Launcher {
     private func writeSelection(plainText: Bool) -> Bool {
         guard clipboardResults.indices.contains(table.selectedRow) else { return false }
         let item = clipboardResults[table.selectedRow]
+        guard !item.missingImage || plainText else {
+            showFooterWarning("原图缺失，无法复制原始内容")
+            return false
+        }
         let restored = plainText ? item.restorePlainText(to: .general) : item.restore(to: .general)
         guard restored else {
             showFooterWarning("复制失败，请重试")
             return false
         }
         lastChange = NSPasteboard.general.changeCount
-        if clipboard.enabled {
+        if clipboard.enabled && !item.missingImage {
             clipboard.record(ClipItem(payloads: item.payloads, date: Date(), source: item.source, isPinned: item.isPinned))
             filter()
         }
@@ -89,7 +96,7 @@ extension Launcher {
         let board = NSPasteboard.general
         guard board.changeCount != lastChange else { return }
         lastChange = board.changeCount
-        guard clipboard.enabled, let item = ClipItem.capture(board, source: NSWorkspace.shared.frontmostApplication?.localizedName ?? "未知应用") else { return }
+        guard clipboard.storageError == nil, clipboard.enabled, let item = ClipItem.capture(board, source: NSWorkspace.shared.frontmostApplication?.localizedName ?? "未知应用") else { return }
         clipboard.record(item)
         filter()
     }
@@ -101,12 +108,14 @@ extension Launcher {
     }
 
     /// 设置页清空历史后的回调
-    func settingsDidClearHistory() {
+    @discardableResult func settingsDidClearHistory() -> Bool {
+        let cleared = clipboard.clear()
+        guard clipboard.storageError == nil else { return false }
         deletedItems.removeAll()
         PinContextMenu.close()
         for pin in pinnedImagePanels.values { pin.orderOut(nil) }
         pinnedImagePanels.removeAll()
-        clipboard.clear()
         filter()
+        return cleared
     }
 }

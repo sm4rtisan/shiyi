@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 mkdir -p "$PWD/build/module-cache"
-swiftc -target "$(uname -m)-apple-macosx12.0" -module-cache-path "$PWD/build/module-cache" \
+swiftc -D HISTORY_TESTS -target "$(uname -m)-apple-macosx12.0" -module-cache-path "$PWD/build/module-cache" \
     Sources/Core/*.swift \
     Sources/System/*.swift \
     Sources/UI/{ImageCanvas,ImageViewer,ImageText,ImagePin,PinContextMenu,Appearance,Icons}.swift \

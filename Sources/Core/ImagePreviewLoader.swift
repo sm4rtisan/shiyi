@@ -7,9 +7,17 @@ final class ImagePreviewLoader {
     private let queue = DispatchQueue(label: "com.shiyi.thumbnail", qos: .userInitiated)
     private var pending: DispatchWorkItem?
     private var generation = 0
-    init() {
+    private let directory: URL?
+    init(directory: URL? = nil) {
+        self.directory = directory
         cache.totalCostLimit = 12 * 1024 * 1024
         cache.countLimit = 32
+    }
+
+    func clear() {
+        cancel()
+        queue.sync {}
+        cache.removeAllObjects()
     }
 
     func cancel() {
@@ -37,8 +45,30 @@ final class ImagePreviewLoader {
             completion(image)
             return
         }
+        let file = directory?.appendingPathComponent((key as String) + ".png")
         let work = DispatchWorkItem { [weak self] in
-            let thumbnail = autoreleasepool { Self.thumbnail(item, pixels: pixels) }
+            let thumbnail: CGImage? = autoreleasepool {
+                if let file, FileManager.default.fileExists(atPath: file.path),
+                   let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+                   let cached = CGImageSourceCreateImageAtIndex(source, 0, nil) { return cached }
+                guard let image = Self.thumbnail(item, pixels: pixels) else { return nil }
+                if let file, let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) {
+                    let folder = file.deletingLastPathComponent()
+                    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                    guard (try? folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else { return image }
+                    try? data.write(to: file, options: .atomic)
+                    // 限制磁盘缓存，优先保留较新的缩略图。
+                    let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
+                    let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys))) ?? []
+                    let entries = files.filter { HistoryLocation.isThumbnail($0) && (try? $0.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true }.map { ($0, try? $0.resourceValues(forKeys: keys)) }
+                    var bytes = 0
+                    for (url, info) in entries.sorted(by: { ($0.1?.contentModificationDate ?? .distantPast) > ($1.1?.contentModificationDate ?? .distantPast) }) {
+                        bytes += info?.fileSize ?? 0
+                        if bytes > 32_000_000 { try? FileManager.default.removeItem(at: url) }
+                    }
+                }
+                return image
+            }
             DispatchQueue.main.async {
                 guard let self, self.generation == token else { return }
                 self.pending = nil

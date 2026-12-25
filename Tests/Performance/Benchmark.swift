@@ -28,7 +28,8 @@ extension Launcher {
                 memset(bitmap.bitmapData!, Int32(140+i), w*w*4)
                 add(.tiff, bitmap.representation(using:.tiff,properties:[.compressionMethod:NSBitmapImageRep.TIFFCompression.none.rawValue])!)
             }
-            prefs.set(try! PropertyListEncoder().encode(rows),forKey:"clipboardItems")
+            let seed = try! HistoryDatabase(historyLocation, exclusive: false)
+            for row in rows { try! seed.commit(put: row) }
             print("sample", rows.last!.size)
             rows.removeAll()
         }
@@ -45,12 +46,20 @@ extension Launcher {
             print("pass", pass)
             measure("open") {
                 if pass == 1 {
-                    clipboard = ClipboardStore(defaults:prefs) { _,_ in "" }
+                    clipboard = ClipboardStore(defaults:prefs, location:historyLocation, exclusive:false) { _,_ in "" }
                     clipboard.prewarmPinyin()
                     clipboard.prewarmImageOCR()
                 }
                 filter(); show(); draw()
             }
+            let sample = ClipItem(payloads: [[NSPasteboard.PasteboardType.string.rawValue: Data("one row".utf8)]], date: Date(), source: "Sample")
+            let before = historyLocation.files(historyLocation.images).map { try! $0.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate! }.sorted()
+            measure("write") { clipboard.record(sample) }
+            clipboard.remove(fingerprint:sample.fingerprint)
+            assert(clipboard.items.count == 2031 && clipboard.storageError == nil)
+            let after = historyLocation.files(historyLocation.images).map { try! $0.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate! }.sorted()
+            assert(before == after && before.count == 30)
+            print("disk", clipboard.usage.total)
             let terms = ["h","hy","hyj","hyjl"]
             measure("search") { for q in terms { _ = clipboard.search(q) } }
             measure("input") { for q in terms { input.stringValue=q; filter(); draw() } }

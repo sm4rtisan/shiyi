@@ -2,6 +2,12 @@
 
 专用 Mac 剪贴板历史工具。打开后直接显示历史记录，可搜索和按类型筛选，左侧选择，右侧预览。
 
+## 升级到 0.8.0 前请注意
+
+**历史存储方式已更改，0.8.0 不迁移旧版剪贴板历史、置顶记录及图片识别结果。** 首次使用新版时，历史列表从空白开始，保留原有设置。需要的旧内容请在切换前另行保存。
+
+请先退出当前版本再切换。新版不会主动删除旧偏好设置中的历史。退回 0.7.7 只能看到仍保留在旧版的记录，看不到新版新增内容。切回新版会重新读取新版历史，仍按设置的保留期限和容量清理。两个版本请勿同时运行。
+
 ## 功能
 
 - 自动记录文字、图片、文件、链接、邮箱、颜色及其他格式，复制时保留原格式。
@@ -27,7 +33,7 @@ open build/拾遗.app     # 或拖入 /Applications 安装
 - Option + Space：呼出或收起（可在设置中自定义快捷键）；Esc：收起。
 - 自动粘贴需要授予辅助功能权限；未授权时只重新复制，不会自动粘贴。
 - 默认保留 30 天，可选 7 天、15 天、30 天、90 天、半年、一年。
-- 单条最多 20 MB，未置顶记录合计最多 100 MB。置顶项不占用这 100 MB，也不按天清理，取消置顶后立即重新检查。跳过来源应用主动标记为敏感或临时的内容。
+- 单条最多 20 MB，未置顶记录合计默认最多 100 MB。设置中可选 20 至 10,000 MB。置顶项不占用限额，也不按天清理，取消置顶后立即重新检查。跳过来源应用主动标记为敏感或临时的内容。
 - 每 0.2 秒检查一次剪贴板，检查之间已被覆盖的内容无法恢复。
 - 文件历史只保留文件位置，不备份文件。原文件移动或删除后无法从历史恢复。
 
@@ -51,42 +57,35 @@ open build/拾遗.app     # 或拖入 /Applications 安装
 ## 构建与发布
 
 - 需要 macOS 12 或以上版本与 Apple Command Line Tools（`xcode-select --install`）。
-- 版本号维护在仓库根目录的 `VERSION` 文件中（一行，如 `0.7.7`），构建时写入应用的 `Info.plist` 并作为 DMG 文件名的一部分。
+- 版本号维护在仓库根目录的 `VERSION` 文件中（一行，如 `0.8.0`），构建时写入应用的 `Info.plist` 并作为 DMG 文件名的一部分。
 - 签名：本机钥匙串中存在 `shiyi-dev` 代码签名证书时用它签名，否则回退为 ad-hoc 签名。用固定证书签名后，重新构建不需要重新授予辅助功能权限。
 - 构建仅包含当前机器的处理器架构。Apple 芯片机器生成 arm64，Intel 机器生成 x86_64。用 `lipo -archs build/拾遗.app/Contents/MacOS/ShiyiLauncher` 查看实际结果。
 - 推送 `v<版本>` 标签触发发布。手动运行时需先创建标签，选中与标签相同的提交并填写完整标签名。两种方式均核对 VERSION、标签及提交。发布前再次检查同名安装包，已存在时停止，不覆盖。
 - 仅证书导入步骤读取 Actions Secrets 中的 `SHIYI_CERT_P12`（base64）与 `SHIYI_CERT_PASSWORD`。没有配置证书时使用临时签名，配置后缺少有效的 `shiyi-dev` 身份会终止构建。仅最后的发布任务有写权限。
 - 应用标识为 `com.shiyi.launcher`。
 
-## 运行时产生的文件
+## 本地存储与容量
 
-应用启动并使用后会在本机产生以下文件，全部可安全删除（删除即清空设置与历史）：
+设置页显示本地总占用，包含图片、其他历史数据和缩略图缓存。总量按实际文件长度相加，原图按内容去重，置顶占用单独列出，不再加到总量中。置顶占用按记录内容统计，置顶记录之间共享的图片只计一次。
 
-- `~/Library/Preferences/com.shiyi.launcher.plist`：历史与设置，包含以下键。
-  - `clipboardItems`：历史记录。每条含内容数据、时间、来源和置顶状态。
-  - `clipboardEnabled`：是否记录剪贴板。
-  - `clipboardRetentionDays`：保留天数。
-  - `toggleHotKey`：呼出快捷键。
-  - `deleteHotKey`：删除快捷键，自定义后才出现。
-  - `shiyi_theme_mode`：主题模式。
-- `~/Library/Preferences/` 下的 `shiyi.*.tests.*.plist`：仅在运行 `bash test.sh` 后可能出现的小空壳文件，由系统 cfprefsd 重建，可直接删除。
-- `~/Library/Caches/com.shiyi.launcher/`：系统缓存目录，由 macOS 自动管理。
+未置顶上限按每条记录的原始内容大小相加，含同一份图片在不同记录里的引用。1 MB 等于 1,000,000 字节。实际磁盘用量还包括置顶项、数据库自身开销和缓存，可能高于上限。调低上限前会列出预计删除条数和释放空间。确认后先清理缩略图，再删除过期记录和最早的未置顶记录。预计释放量按内容及不再共享的原图计算，实际释放量可能受数据库页和文件系统影响。
 
-贴屏状态只在内存中，不写入上述文件，应用退出后消失。
+- **清理缓存**只删除可以重新生成的缩略图，保留原图和历史。
+- **清空历史**会移除新版所有历史、置顶、图片识别结果、贴屏、待撤销内容和对应缓存，无法撤销。不会删除用户复制的源文件，也不清理旧版本的历史。
+- 历史打不开、数据损坏、版本无法识别或保存失败时，拾遗提示并暂停写入。请退出应用，检查磁盘空间、目录权限及应用版本后再启动。不要删除或替换原库。原图缺失时会在对应详情中提示，其他记录仍可查看。当前不提供自动备份或手动恢复。
 
-历史记录按固定字段读写，不做旧格式兼容。不要同时运行旧版本的应用，它写出的记录新版无法读取，表现为历史列表为空。
+### 运行时文件与卸载
 
-卸载应用后如需彻底清理：
+- `~/Library/Application Support/com.shiyi.launcher/History/history.sqlite` 保存新版记录、原始格式、图片引用、置顶及识别结果。旁边的 `Images/` 保存原图。
+- `~/Library/Caches/com.shiyi.launcher/Thumbnails/` 保存可重建的缩略图。
+- `~/Library/Preferences/com.shiyi.launcher.plist` 保存记录开关、保留天数、容量上限、快捷键、主题等选项。升级前已有的旧历史键可能仍在，新版不读取或更新这些键。
 
-```sh
-rm ~/Library/Preferences/com.shiyi.launcher.plist
-killall cfprefsd
-```
+卸载时先退出拾遗，再移除应用。只有确认不再需要任何版本的历史和设置时，才删除上述应用专属的支持目录、缓存目录与偏好设置文件。此操作不可撤销。
 
 ## 目录结构
 
 - `Sources/App/`：应用入口（`main.swift`）、主面板调度（`Launcher.swift`）、列表与搜索（`LauncherList.swift`）、开发用截图流程（`PreviewCapture.swift`，仅 `--render-preview` 参数启动时执行）
-- `Sources/Core/`：历史存储（`ClipboardStore.swift`）、快捷键（`HotKey.swift`）、主题与调色板（`Theme.swift`）
+- `Sources/Core/`：历史管理（`ClipboardStore.swift`）及 SQLite 和原图读写（`HistoryDatabase.swift`）、快捷键（`HotKey.swift`）、主题与调色板（`Theme.swift`）
 - `Sources/System/`：辅助功能权限与自动粘贴（`AutoPaste.swift`）
 - `Sources/UI/`：通用控件（`Appearance.swift`）、矢量图标（`Icons.swift`）、分类栏、图片预览与文字识别、快捷键面板、贴屏窗口与右键菜单（`ImagePin.swift`、`PinContextMenu.swift`）、设置窗口与快捷键录制（`SettingsShortcuts.swift`）
 - `Resources/`：应用图标（`logo.svg`）与菜单栏图标（`icon.svg`）
@@ -100,6 +99,7 @@ killall cfprefsd
 bash test.sh                       # 独立剪贴板和测试历史
 bash test.sh --test-vision         # 另测系统图片识别，结果受系统语言和版本影响
 bash build.sh --check              # 仅编译完整应用
+bash Tests/Upgrade/run.sh          # 新旧版本隔离与回退演练，需要本地含 0.7.7 的 b2b6490 提交
 bash Tests/release.sh              # 离线模拟发布检查
 bash build.sh
 build/拾遗.app/Contents/MacOS/ShiyiLauncher --render-preview

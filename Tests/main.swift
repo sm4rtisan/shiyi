@@ -1,6 +1,27 @@
 import Cocoa
 import Carbon
 import Vision
+import SQLite3
+
+let testRoot = FileManager.default.temporaryDirectory.appendingPathComponent("shiyi-tests-" + UUID().uuidString)
+defer { try? FileManager.default.removeItem(at: testRoot) }
+
+func isolatedLocation(_ defaults: UserDefaults) -> HistoryLocation {
+    let id = defaults.string(forKey: "testPath") ?? UUID().uuidString
+    defaults.set(id, forKey: "testPath")
+    return .isolated(testRoot.appendingPathComponent(id))
+}
+
+extension ClipboardStore {
+    convenience init(defaults: UserDefaults, recognize: @escaping (NSImage, VNRecognizeTextRequest) -> String? = ClipboardStore.recognizeText) {
+        self.init(defaults: defaults, location: isolatedLocation(defaults), exclusive: false, recognize: recognize)
+    }
+}
+
+func seed(_ items: [ClipItem], _ prefs: UserDefaults) {
+    let db = try! HistoryDatabase(isolatedLocation(prefs))
+    for item in items { try! db.commit(put: item) }
+}
 let suite = "shiyi.clipboard.tests.\(UUID().uuidString)"
 let defaults = UserDefaults(suiteName: suite)!
 defer { defaults.removePersistentDomain(forName: suite) }
@@ -116,7 +137,6 @@ store.enabled = false
 store.record(image)
 assert(store.items.filter { $0.text == "你好\n" }.count == 1)
 store.enabled = true
-store.flushHistory()
 let reloaded = ClipboardStore(defaults: defaults)
 assert(reloaded.items.count == 7 && reloaded.items.filter { $0.text == "你好\n" }.count == 1)
 // 拼音首字母搜索：中文内容可用首字母命中
@@ -214,17 +234,14 @@ func testHistoryChanges() {
     assert(history.restoreDeleted(original) == .alreadyPresent)
     assert(history.items.first?.source == "NewSource")
     history.togglePin(fingerprint: newer.fingerprint)
-    history.flushHistory()
     assert(ClipboardStore(defaults: prefs).items.first?.isPinned == true)
     for i in 0..<40 {
         history.record(ClipItem(payloads: [["public.utf8-plain-text": Data("burst-\(i)".utf8)]], date: Date(), source: "test"))
     }
-    history.flushHistory()
     let snapshot = ClipboardStore(defaults: prefs)
     assert(snapshot.items.count == 41 && snapshot.search("burst-").count == 40)
     history.record(rich)
     history.clear()
-    history.flushHistory()
     assert(ClipboardStore(defaults: prefs).items.isEmpty)
     let old = ClipItem(payloads: original.payloads, date: .distantPast, source: "old")
     assert(history.restoreDeleted(old) == .expired)
@@ -410,7 +427,11 @@ let blueImage = tiffItem([0, 0, 255, 255])
 assert(redImage.fingerprint != blueImage.fingerprint)
 let otherType = NSPasteboard.PasteboardType("test.other")
 assert(capture([[otherType: Data([1])]]).fingerprint != capture([[otherType: Data([2])]]).fingerprint)
-let roundTrip = try PropertyListDecoder().decode(ClipItem.self, from: PropertyListEncoder().encode(redImage))
+let roundTrip = try { () throws -> ClipItem in
+    let db = try HistoryDatabase(.isolated(testRoot.appendingPathComponent("roundtrip")))
+    try db.commit(put: redImage)
+    return try db.read().items[0]
+}()
 assert(roundTrip.fingerprint == redImage.fingerprint && roundTrip.image != nil)
 print("PASS: TIFF 和其他格式去重、图片保存和恢复")
 
@@ -484,14 +505,12 @@ func testImageOCRSearch() {
     waitForOCR { !ocrStore.ocrText(for: imgClip).isEmpty }
     assert(attempts == 3)
     assert(ocrDefaults.data(forKey: "clipboardImageOCR") == nil)
-    ocrStore.flushOCRCache()
 
     assert(ocrStore.search("提交文件", kind: .image).count == 1)
     assert(ocrStore.search("tjwj", kind: .image).count == 1)
     assert(ocrStore.search("submit", kind: .image).count == 1)
     assert(ocrStore.search("不存在的图内词", kind: .image).isEmpty)
 
-    ocrStore.flushHistory()
     let reloadedOCR = ClipboardStore(defaults: ocrDefaults)
     assert(reloadedOCR.search("提交文件", kind: .image).count == 1)
     assert(reloadedOCR.search("tjwj", kind: .image).count == 1)
@@ -522,7 +541,6 @@ func testImageOCRSearch() {
     waitForOCR { store.ocrText(for: imgClip) == "新结果" }
     assert(calls == 2 && store.search("旧结果").isEmpty)
     store.clear()
-    store.flushOCRCache()
     assert(ocrDefaults.data(forKey: "clipboardImageOCR") == nil)
 }
 testImageOCRSearch()
@@ -555,7 +573,7 @@ func testOCRWarmup() {
     let id = "shiyi.warmup.\(UUID().uuidString)"
     let prefs = UserDefaults(suiteName: id)!
     defer { prefs.removePersistentDomain(forName: id) }
-    prefs.set(try! PropertyListEncoder().encode([redImage]), forKey: "clipboardItems")
+    seed([redImage], prefs)
     prefs.set(try! PropertyListEncoder().encode([redImage.fingerprint: ""]), forKey: "clipboardImageOCR")
     let store = ClipboardStore(defaults: prefs) { _, _ in "提交文件" }
     var ready = false
@@ -563,7 +581,6 @@ func testOCRWarmup() {
     store.prewarmPinyin { ready = true }
     waitForOCR { ready && !store.ocrText(for: redImage).isEmpty }
     assert(store.search("提交文件").count == 1 && store.search("tjwj").count == 1)
-    store.flushOCRCache()
 }
 testOCRWarmup()
 assert(SearchHighlight.snippet(in: "Summer\nSubmit", query: "submit") == "Submit")
@@ -697,7 +714,7 @@ func testOCRPriority() {
     let prefs = UserDefaults(suiteName: suite)!
     defer { prefs.removePersistentDomain(forName: suite) }
     let samples = (1...5).map { tiffItem([$0, 0, 0, 255]) }
-    prefs.set(try! PropertyListEncoder().encode(Array(samples.prefix(4))), forKey: "clipboardItems")
+    seed(Array(samples.prefix(4)), prefs)
     let started = DispatchSemaphore(value: 0)
     let resume = DispatchSemaphore(value: 0)
     var order = 0
@@ -723,3 +740,197 @@ func testOCRPriority() {
 }
 testOCRPriority()
 print("PASS: 新复制和可见图片优先，删除取消待识别图片")
+
+func testStorage080() throws {
+    let suite = "shiyi.storage.\(UUID().uuidString)"
+    let prefs = UserDefaults(suiteName: suite)!
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let fm = FileManager.default
+    let root = testRoot.appendingPathComponent("storage")
+    let loc = HistoryLocation.isolated(root)
+    let old = Data("0.7.7".utf8)
+    prefs.set(old, forKey: "clipboardItems")
+    prefs.set(old, forKey: "clipboardImageOCR")
+    prefs.set(7, forKey: "clipboardRetentionDays")
+    func openHistory() -> ClipboardStore {
+        ClipboardStore(defaults:prefs, location:loc) { _,_ in "" }
+    }
+    func sql(_ statement: String) {
+        var db: OpaquePointer?
+        assert(sqlite3_open_v2(loc.database.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        assert(sqlite3_exec(db, statement, nil, nil, nil) == SQLITE_OK)
+    }
+    let a = capture([[.png: png, .string: Data("alpha".utf8)]])
+    let b = capture([[.png: png, .string: Data("beta".utf8)]])
+    let text = capture([[.string: Data("  会议记录\n".utf8)]])
+    var h: ClipboardStore! = openHistory()
+    assert(h.storageError == nil && h.items.isEmpty && h.retentionDays == 7)
+    assert(openHistory().storageError != nil)
+    h.record(a)
+    h.record(a)
+    h.record(b)
+    h.record(text)
+    h.record(files)
+    h.record(rich)
+    assert(h.items.count == 5 && h.usage.images == png.count)
+    assert(loc.files(loc.images).count == 1)
+    assert(h.togglePin(fingerprint:a.fingerprint))
+    assert(h.usage.pinned == a.size)
+    let original = loc.files(loc.images)[0]
+    let mtime = try original.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate
+    h.remove(fingerprint:text.fingerprint)
+    assert(h.restoreDeleted(text) == .restored)
+    assert((try! original.resourceValues(forKeys:[.contentModificationDateKey])).contentModificationDate == mtime)
+    h = nil
+    assert(prefs.data(forKey:"clipboardItems") == old && prefs.data(forKey:"clipboardImageOCR") == old)
+    let orphan = loc.images.appendingPathComponent(String(repeating:"a",count:64))
+    try old.write(to:orphan)
+    let tmp = loc.images.appendingPathComponent(UUID().uuidString + ".tmp")
+    try old.write(to:tmp)
+    h = openHistory()
+    assert(h.items.count == 5 && h.search("").first?.isPinned == true)
+    assert(h.search("hyjl").first?.text == text.text)
+    assert(h.search("",kind:.file).first?.payloads == files.payloads)
+    assert(h.search("rich").first?.payloads == rich.payloads)
+    assert(!fm.fileExists(atPath:orphan.path) && !fm.fileExists(atPath:tmp.path))
+    let saved = h.search("alpha")[0]
+    h.remove(fingerprint:a.fingerprint)
+    assert(fm.fileExists(atPath:original.path))
+    h.remove(fingerprint:b.fingerprint)
+    assert(!fm.fileExists(atPath:original.path))
+    assert(h.restoreDeleted(saved) == .restored)
+    assert(try! Data(contentsOf:original) == png)
+    h = nil
+    try fm.removeItem(at:original)
+    h = openHistory()
+    assert(h.search("alpha")[0].missingImage && !h.search("alpha")[0].restore(to:board))
+    assert(h.search("hyjl").first?.text == text.text)
+    h.record(a)
+    assert(!h.search("alpha")[0].missingImage)
+    h = nil
+    // 坏库、未知版本、只读和无权限都不能自动新建或覆盖。
+    func blocked() {
+        let bad = openHistory()
+        assert(bad.storageError != nil)
+        bad.record(text)
+        assert(!bad.clear() && bad.items.isEmpty)
+    }
+    sql("PRAGMA user_version=99")
+    let future = try Data(contentsOf:loc.database)
+    blocked()
+    assert(try! Data(contentsOf:loc.database) == future)
+    sql("PRAGMA user_version=1")
+    let good = try Data(contentsOf:loc.database)
+    try fm.setAttributes([.posixPermissions:0o000], ofItemAtPath:loc.database.path)
+    blocked()
+    try fm.setAttributes([.posixPermissions:0o600], ofItemAtPath:loc.database.path)
+    assert(try! Data(contentsOf:loc.database) == good)
+    try old.write(to:loc.database)
+    blocked()
+    blocked()
+    assert(try! Data(contentsOf:loc.database) == old)
+    try fm.removeItem(at:loc.database)
+    blocked()
+    assert(!fm.fileExists(atPath:loc.database.path))
+    try good.write(to:loc.database)
+    h = openHistory()
+    assert(h.items.count == 4)
+    // 让 SQLite 到达实际页数上限，触发 SQLITE_FULL。
+    try h.database!.simulateFullDisk()
+    let big = ClipItem(payloads:[["sample":Data(repeating:7,count:1_000_000)]],date:Date(),source:"sample")
+    h.record(big)
+    assert(h.storageError != nil && h.items.count == 4)
+    h = nil
+    h = openHistory()
+    assert(h.items.count == 4 && h.storageError == nil)
+    assert(h.clear())
+    h = nil
+    assert(openHistory().items.isEmpty)
+    assert(fm.fileExists(atPath:loc.database.path) && loc.files(loc.images).isEmpty)
+    assert(prefs.data(forKey:"clipboardItems") == old)
+    print("PASS: 不导入旧历史、设置保留、共享原图、撤销、缺图、损坏/权限/版本保护、空间不足及中断清理")
+}
+try testStorage080()
+
+func testCapacity080() throws {
+    let suite = "shiyi.capacity.\(UUID().uuidString)"
+    let prefs = UserDefaults(suiteName:suite)!
+    defer { prefs.removePersistentDomain(forName:suite) }
+    let h = ClipboardStore(defaults:prefs)
+    func item(_ byte: UInt8, _ count: Int) -> ClipItem {
+        ClipItem(payloads:[["data":Data(repeating:byte,count:count)]],date:Date(),source:"sample")
+    }
+    let a = item(1,10_000_000), b = item(2,10_000_000), c = item(3,1)
+    h.record(a); h.record(b)
+    assert(h.historyLimit == 100_000_000 && h.plan(limitMB:20).keys.isEmpty)
+    h.record(c)
+    let cancel = h.plan(limitMB:20)
+    assert(cancel.keys == [a.fingerprint] && h.items.count == 3 && cancel.estimated == a.size)
+    h.togglePin(fingerprint:a.fingerprint)
+    assert(!h.applyLimit(cancel))
+    h.togglePin(fingerprint:b.fingerprint)
+    h.togglePin(fingerprint:c.fingerprint)
+    assert(h.applyLimit(h.plan(limitMB:20)) && h.items.count == 3)
+    assert(h.usage.pinned == 20_000_001)
+    h.togglePin(fingerprint:b.fingerprint)
+    h.togglePin(fingerprint:a.fingerprint)
+    assert(h.items.count == 3)
+    h.togglePin(fingerprint:c.fingerprint)
+    assert(h.items.count == 2 && !h.items.contains { $0.fingerprint == a.fingerprint })
+    h.record(item(4,20_000_001))
+    assert(h.items.count == 2)
+    let loader = ImagePreviewLoader(directory:h.location.cache)
+    h.onCacheClear = { loader.clear() }
+    let bitmap = NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:200,pixelsHigh:200,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
+    let sample = capture([[.png:bitmap.representation(using:.png,properties:[:])!]])
+    var ready = false
+    loader.load(sample,pixels:40) { ready = $0 != nil }
+    waitForOCR { ready }
+    assert(h.usage.cache > 0)
+    assert(h.clearCache() && h.usage.cache == 0 && h.items.count == 2)
+    assert(h.clear() && ClipboardStore(defaults:prefs).historyLimit == 20_000_000)
+    print("PASS: 容量边界、取消与过期确认、全部置顶、取消置顶、缩略图清理及上限持久化")
+}
+try testCapacity080()
+
+func testStorageProtection080() throws {
+    let suite = "shiyi.protection.\(UUID().uuidString)"
+    let prefs = UserDefaults(suiteName: suite)!
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let location = isolatedLocation(prefs)
+    let sourceFile = testRoot.appendingPathComponent("sample.txt")
+    let sample = Data("source".utf8)
+    try sample.write(to: sourceFile)
+    let file = capture([[.fileURL: Data(sourceFile.absoluteString.utf8)]])
+    var history: ClipboardStore! = ClipboardStore(defaults: prefs)
+    history.record(file)
+    assert(history.clear() && (try! Data(contentsOf: sourceFile)) == sample)
+    assert(history.applyLimit(history.plan(limitMB: 20)))
+    let pngData = Data(repeating: 7, count: 10_000_000)
+    func shared(_ value: String, pinned: Bool) -> ClipItem {
+        ClipItem(payloads: [[NSPasteboard.PasteboardType.png.rawValue: pngData,
+                             NSPasteboard.PasteboardType.string.rawValue: Data(value.utf8)]],
+                 date: Date(), source: "sample", isPinned: pinned)
+    }
+    let first = shared("1", pinned: true)
+    let second = shared("2", pinned: true)
+    history.record(first)
+    history.record(second)
+    assert(history.usage.images == pngData.count && history.usage.pinned == pngData.count + 2)
+    assert(history.usage.total == location.bytes(location.database) + pngData.count)
+    assert(history.clear())
+    let original = ClipItem(payloads: [["data": Data(repeating: 2, count: 19_999_999)]], date: Date(), source: "sample")
+    history.record(original)
+    // 先移除最旧行，再写入更大的内容。中途失败时需回滚整笔事务。
+    try history.database!.simulateFullDisk()
+    let replacement = ClipItem(payloads: [["data": Data(repeating: 1, count: 20_000_000)]], date: Date(), source: String(repeating: "x", count: 100_000))
+    history.record(replacement)
+    assert(history.storageError != nil && history.items.first?.fingerprint == original.fingerprint)
+    history = nil
+    history = ClipboardStore(defaults: prefs)
+    assert(history.items.count == 1 && history.items.first?.payloads == original.payloads)
+    assert(history.clear())
+    print("PASS: 共享图片统计、源文件保护、空间不足时回滚已删除的行")
+}
+try testStorageProtection080()

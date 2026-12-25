@@ -3,13 +3,14 @@ import Cocoa
 extension Launcher {
     var selectedOriginalImage: NSImage? {
         guard clipboardResults.indices.contains(table.selectedRow) else { return nil }
-        return clipboardResults[table.selectedRow].image
+        let item = clipboardResults[table.selectedRow]
+        return item.missingImage ? nil : item.image
     }
 
     func loadSelectedThumbnail() {
         guard clipboardResults.indices.contains(table.selectedRow) else { return }
         let item = clipboardResults[table.selectedRow]
-        guard item.kind == .image else { return }
+        guard item.kind == .image, !item.missingImage else { return }
         clipboard.prioritizeOCR(item)
         let size = previewImage.bounds.size
         let pixels = Int(ceil(max(size.width, size.height) * panel.backingScaleFactor))
@@ -180,7 +181,7 @@ extension Launcher {
         previewTagLabel.stringValue = item.previewTag
         layoutPreviewTag()
 
-        let isImage = kind == .image
+        let isImage = kind == .image && !item.missingImage
         previewImage.image = nil
         previewImage.isHidden = !isImage
         previewScroll.isHidden = isImage
@@ -198,6 +199,7 @@ extension Launcher {
         if item.kind == .file {
             body = item.files.map { $0.path + (FileManager.default.fileExists(atPath: $0.path) ? "" : "（文件已移动或删除）") }.joined(separator: "\n")
         }
+        if item.missingImage { body = "原图缺失或损坏，其他记录仍可使用。\n" + body }
         if body.isEmpty && !isImage {
             body = "保留原始格式，回车可直接粘贴。⌥↵ 可粘贴为纯文本。"
         }

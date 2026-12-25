@@ -63,13 +63,73 @@ extension Launcher {
                 self.settingsController?.applyTheme()
                 export(self.settingsWindow!.contentView!, "shiyi-clipboard-settings-light")
                 self.themeStore.mode = .system
-                self.clipboard.clear()
-                print("PASS: 实际窗口渲染、键盘选择、类型筛选、明暗主题、空状态、设置页")
-                NSApp.terminate(nil)
+                self.checkStorageSettings()
             }
         }
     }
 
+
+    private func checkStorageSettings() {
+        let settings = settingsController!
+        let menu = settings.limitMenu
+        let store = clipboard
+        assert(store.storageError == nil && settings.storageTitle.stringValue.contains("本地存储"))
+        func choose(_ mb: Int) {
+            menu.selectItem(withTag: mb)
+            assert(menu.sendAction(menu.action, to: menu.target))
+        }
+        func waitUntil(_ label: String, _ ready: @escaping () -> Bool,
+                       attempts: Int = 200, next: @escaping () -> Void) {
+            if ready() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: next)
+                return
+            }
+            guard attempts > 0 else { fatalError("预览超时：\(label)") }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                waitUntil(label, ready, attempts: attempts - 1, next: next)
+            }
+        }
+        func respond(_ label: String, _ result: NSApplication.ModalResponse, next: @escaping () -> Void) {
+            waitUntil(label, { settings.window.attachedSheet?.isVisible == true }) {
+                guard let sheet = settings.window.attachedSheet else { fatalError("确认框已关闭：\(label)") }
+                settings.window.endSheet(sheet, returnCode: result)
+                waitUntil("等待关闭" + label, { settings.window.sheets.isEmpty && !sheet.isVisible }, next: next)
+            }
+        }
+        choose(200)
+        assert(store.historyLimit == 200_000_000)
+        choose(100)
+        respond("取消调低", .alertFirstButtonReturn) {
+            assert(store.historyLimit == 200_000_000 && store.items.count == 5)
+            choose(100)
+            respond("确认调低", .alertSecondButtonReturn) {
+                assert(store.historyLimit == 100_000_000 && store.items.count == 5)
+                let directory = store.location.cache
+                try! FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let sample = store.items[0].fingerprint + "-40.png"
+                try! Data(repeating: 1, count: 4096).write(to: directory.appendingPathComponent(sample))
+                settings.refreshStorage()
+                assert(settings.cacheButton.isEnabled)
+                settings.cacheButton.onClick?()
+                respond("清理缓存", .alertSecondButtonReturn) {
+                    assert(store.usage.cache == 0 && store.items.count == 5)
+                    assert(self.settingsDidClearHistory())
+                    assert(store.items.isEmpty && self.deletedItems.isEmpty && self.pinnedImagePanels.isEmpty)
+                    let backup = self.clipboard
+                    let damaged = HistoryLocation.isolated(self.historyLocation.directory.deletingLastPathComponent().appendingPathComponent("broken"))
+                    try! FileManager.default.createDirectory(at: damaged.directory, withIntermediateDirectories: true)
+                    try! Data("sample".utf8).write(to: damaged.database)
+                    self.clipboard = ClipboardStore(defaults: self.defaults, location: damaged)
+                    self.show()
+                    assert(self.clipboard.storageError != nil && !self.warningLabel.isHidden)
+                    assert(self.warningLabel.stringValue.contains("暂停写入"))
+                    self.clipboard = backup
+                    print("PASS: 窗口渲染、设置容量调整、取消、确认、清理缓存、清空及读取失败提示")
+                    NSApp.terminate(nil)
+                }
+            }
+        }
+    }
 
     private func verifyPreviewInteractions() {
         func click(_ window: NSWindow, _ point: NSPoint) {
