@@ -571,3 +571,77 @@ assert(SearchHighlight.snippet(in: "提交\n提交文件", query: "tjwj") == "�
 assert(SearchHighlight.snippet(in: "提交文件\ntjwj", query: "tjwj") == "tjwj")
 assert(SearchHighlight.snippet(in: "提交", query: "tjwj") == nil)
 print("PASS: 历史图片重新识别、拼音同步与完整命中高亮")
+
+func testRelease076() {
+    for value in [" ", "\t\n", "  \r\n\t "] {
+        board.clearContents()
+        assert(board.setString(value, forType: .string))
+        assert(ClipItem.capture(board, source: "sample") == nil)
+    }
+    assert(capture([[.string: Data(" ".utf8), .png: png]]).kind == .image)
+    assert(capture([[.string: Data(" ".utf8), otherType: Data([1])]]).kind == .other)
+
+    let id = "shiyi.076.\(UUID().uuidString)"
+    let prefs = UserDefaults(suiteName: id)!
+    defer { prefs.removePersistentDomain(forName: id) }
+    let history = ClipboardStore(defaults: prefs)
+    history.retentionDays = 7
+    let now = Date()
+    func sample(_ text: String, days: Int = 0, pinned: Bool = false, source: String = "") -> ClipItem {
+        ClipItem(payloads: [[NSPasteboard.PasteboardType.string.rawValue: Data(text.utf8)]],
+                 date: Calendar.current.date(byAdding: .day, value: -days, to: now)!, source: source, isPinned: pinned)
+    }
+    for days in [10, 7, 2] { history.record(sample("day\(days)", days: days, pinned: true)) }
+    for days in [10, 7, 2] {
+        let key = sample("day\(days)").fingerprint
+        assert(!history.togglePin(fingerprint: key, now: now))
+        assert(history.items.contains { $0.fingerprint == key } == (days == 2))
+        assert(history.items.allSatisfy { $0.isPinned || $0.text == "day2" })
+    }
+    history.clear()
+    let old = sample("last", days: 10, pinned: true)
+    history.record(old)
+    history.togglePin(fingerprint: old.fingerprint)
+    assert(history.items.isEmpty && ClipboardStore(defaults: prefs).items.isEmpty)
+
+    for text in ["会议安排记录", "会议记录", "hyjl 说明", "记录会议"] { history.record(sample(text)) }
+    history.record(sample("会议", source: "记录"))
+    history.record(sample("置顶", pinned: true, source: "会议安排记录"))
+    assert(history.search("HYJL").map(\.text) == ["置顶", "hyjl 说明", "会议记录", "会议安排记录"])
+    assert(SearchHighlight.matchRanges(in: "会议安排记录", query: "hyjl").map(\.location) == [0,1,4,5])
+    assert(SearchHighlight.matchRanges(in: "😀会安排会议记录", query: "HYJL").map(\.location) == [5,6,7,8])
+    assert(SearchHighlight.matchRanges(in: "会议", query: "").isEmpty)
+    assert(SearchHighlight.snippet(in: "第一行\napi2", query: "API2") == "api2")
+
+    for scenario in 0...5 {
+        let request = PasteRequest(target: 123, count: 4, now: 0)
+        assert(request.check(front: 123, terminated: false, trusted: true, count: 4, now: 0) == .wait(0.05))
+        let result = request.check(front: scenario == 1 ? 124 : 123, terminated: scenario == 2,
+                                   trusted: scenario != 3, count: scenario == 4 ? 5 : 4, now: scenario == 5 ? 1 : 0.05)
+        assert(result == (scenario == 0 ? .send : .cancel))
+        assert(request.check(front: 123, terminated: false, trusted: true, count: 4, now: 0.1) == .cancel)
+    }
+}
+testRelease076()
+print("PASS: 0.7.6 自动粘贴取消条件、取消置顶到期边界、纯空白过滤、分字段搜索排序及高亮")
+
+func testPasteReplacement() {
+    let documents = [NSTextView(), NSTextView()]
+    board.clearContents()
+    assert(board.setString("sample-076", forType: .string))
+    let first = AutoPaster.begin(target: 101, changeCount: board.changeCount)
+    let second = AutoPaster.begin(target: 102, changeCount: board.changeCount)
+    for (index, request) in [first, second].enumerated() {
+        for _ in 0..<3 {
+            if request.check(front: request.target, terminated: false, trusted: true, count: board.changeCount) == .send {
+                assert(documents[index].readSelection(from: board, type: .string))
+            }
+        }
+    }
+    assert(documents[0].string.isEmpty && documents[1].string == "sample-076")
+    let switched = AutoPaster.begin(target: 102, changeCount: board.changeCount)
+    AutoPaster.activated(pid: 101)
+    assert(switched.check(front: 102, terminated: false, trusted: true, count: board.changeCount) == .cancel)
+    print("PASS: 两个空白编辑区仅后一个收到一次样本，辅助功能授权状态", AutoPaster.isAccessibilityGranted)
+}
+testPasteReplacement()

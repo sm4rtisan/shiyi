@@ -137,7 +137,17 @@ extension Launcher {
             bx += w + 5
         }
 
-        detailTitle.stringValue = item.title
+        if kind == .image, let snippet = matchedSnippet(for: item, query: input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            detailTitle.attributedStringValue = highlightedString(snippet, base: [
+                .font: detailTitle.font ?? NSFont.systemFont(ofSize: 13),
+                .foregroundColor: p.textPrimary
+            ], highlight: p.accent)
+        } else {
+            detailTitle.attributedStringValue = NSAttributedString(string: item.title, attributes: [
+                .font: detailTitle.font ?? NSFont.systemFont(ofSize: 13),
+                .foregroundColor: p.textPrimary
+            ])
+        }
         pinBtn.icon = item.isPinned ? .pinFilled : .pin
         pinBtn.normalTint = item.isPinned ? p.vermilion : p.textSecondary
         pinBtn.hoverTint = item.isPinned ? p.warning : p.textPrimary
@@ -171,7 +181,7 @@ extension Launcher {
         preview.textStorage?.setAttributedString(highlightedString(display, base: [
             .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
             .foregroundColor: p.textPrimary
-        ], highlight: p.accent))
+        ], highlight: p.accent, ranges: kind == .file ? fileRanges(item, display: display, paths: true) : nil))
         preview.frame = NSRect(x: 0, y: 0, width: previewScroll.bounds.width, height: previewScroll.bounds.height)
         layoutDetailHeader()
         pinBtn.isHidden = false

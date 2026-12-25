@@ -296,6 +296,7 @@ enum PinContextMenu {
         contextMenuMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { event in
             guard current != nil else { return event }
             if let view = current?.view {
+                guard event.window === view.window else { close(); return event }
                 let pt = view.convert(event.locationInWindow, from: nil)
                 if !view.bounds.contains(pt) { close() }
             }

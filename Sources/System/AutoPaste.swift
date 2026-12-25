@@ -40,11 +40,11 @@ enum AutoPaster {
         return (keyDown, keyUp)
     }
 
-    /// 向系统发送 ⌘V
-    static func postPasteShortcut() {
+    /// 仅向目标进程发送 ⌘V
+    private static func postPasteShortcut(to pid: pid_t) {
         guard let events = pasteKeyEvents() else { return }
-        events.keyDown.post(tap: .cghidEventTap)
-        events.keyUp.post(tap: .cghidEventTap)
+        events.keyDown.postToPid(pid)
+        events.keyUp.postToPid(pid)
     }
 
     @discardableResult
@@ -63,28 +63,77 @@ enum AutoPaster {
         return false
     }
 
-    /// 激活目标应用，等它成为前台后发送 ⌘V；没有可用目标时延迟发送
-    static func activateAndPaste(to targetApp: NSRunningApplication?) {
-        if activate(targetApp), let targetApp {
-            waitForActivation(of: targetApp, remainingAttempts: 20) {
-                postPasteShortcut()
-            }
-        } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                postPasteShortcut()
-            }
-        }
+    private static var pending: PasteRequest?
+
+    static func cancelPending() {
+        pending?.cancel()
+        pending = nil
     }
 
-    /// 轮询等待目标应用成为前台后再执行粘贴
-    private static func waitForActivation(of targetApp: NSRunningApplication, remainingAttempts: Int, completion: @escaping () -> Void) {
-        if NSWorkspace.shared.frontmostApplication?.processIdentifier == targetApp.processIdentifier {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: completion)
-            return
+    static func activated(pid: pid_t) {
+        if let pending, pid != pending.target { cancelPending() }
+    }
+
+    static func begin(target: pid_t, changeCount: Int) -> PasteRequest {
+        cancelPending()
+        let request = PasteRequest(target: target, count: changeCount)
+        pending = request
+        return request
+    }
+
+    static func activateAndPaste(to target: NSRunningApplication, changeCount: Int) {
+        let request = begin(target: target.processIdentifier, changeCount: changeCount)
+        guard activate(target) else { cancelPending(); return }
+        func check() {
+            guard pending === request else { return }
+            let decision = request.check(front: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                                         terminated: target.isTerminated, trusted: isAccessibilityGranted,
+                                         count: NSPasteboard.general.changeCount)
+            switch decision {
+            case .wait(let delay):
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { check() }
+            case .send:
+                pending = nil
+                postPasteShortcut(to: target.processIdentifier)
+            case .cancel:
+                pending = nil
+            }
         }
-        guard remainingAttempts > 0, !targetApp.isTerminated else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
-            waitForActivation(of: targetApp, remainingAttempts: remainingAttempts - 1, completion: completion)
+        check()
+    }
+}
+
+final class PasteRequest {
+    enum Decision: Equatable { case wait(TimeInterval), send, cancel }
+    let target: pid_t
+    let count: Int
+    private let deadline: TimeInterval
+    private var activated = false
+    private var finished = false
+
+    init(target: pid_t, count: Int, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        self.target = target
+        self.count = count
+        deadline = now + 0.5
+    }
+
+    func cancel() { finished = true }
+
+    func check(front: pid_t?, terminated: Bool, trusted: Bool, count: Int,
+               now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Decision {
+        guard !finished, !terminated, trusted, self.count == count, now < deadline else {
+            finished = true
+            return .cancel
         }
+        if front == target {
+            if activated { finished = true; return .send }
+            activated = true
+            return .wait(0.05)
+        }
+        if !activated && (front == nil || front == ProcessInfo.processInfo.processIdentifier) {
+            return .wait(0.02)
+        }
+        finished = true
+        return .cancel
     }
 }

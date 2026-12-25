@@ -1,66 +1,96 @@
 import Foundation
 
 enum SearchHighlight {
-    /// 计算当前搜索词在文本中的命中区间：优先字面命中；未命中时回退拼音首字母子序列匹配
-    static func matchRanges(in text: String, query: String) -> [NSRange] {
-        guard !query.isEmpty, let storage = text as NSString? else { return [] }
+    enum Rank: Int { case literal, contiguous, skipped }
+    struct Match {
+        let rank: Rank
+        let ranges: [NSRange]
+    }
+
+    private static let cache = NSCache<NSString, NSString>()
+
+    // 每个原字符对应一个字节，非汉字占位，避免把英文段落误当拼音。
+    static func initials(_ text: String) -> String {
+        guard text.unicodeScalars.contains(where: { $0.properties.isIdeographic }) else { return "" }
+        var bytes = [UInt8]()
+        for ch in text {
+            guard ch.unicodeScalars.first?.properties.isIdeographic == true else {
+                bytes.append(32)
+                continue
+            }
+            let key = String(ch) as NSString
+            if let cached = cache.object(forKey: key) {
+                bytes.append(UInt8(cached.character(at: 0)))
+                continue
+            }
+            let value = NSMutableString(string: String(ch))
+            CFStringTransform(value, nil, kCFStringTransformMandarinLatin, false)
+            CFStringTransform(value, nil, kCFStringTransformStripCombiningMarks, false)
+            let byte = (value as String).lowercased().first?.asciiValue ?? 32
+            cache.setObject(String(UnicodeScalar(byte)) as NSString, forKey: key)
+            bytes.append(byte)
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    static func match(in text: String, query: String, prepared: String? = nil, positions: Bool = true) -> Match? {
+        guard !query.isEmpty else { return nil }
+        let storage = text as NSString
         var ranges: [NSRange] = []
-        var range = NSRange(location: 0, length: storage.length)
-        while range.location < storage.length {
-            let found = storage.range(of: query, options: [.caseInsensitive], range: range)
+        var start = 0
+        while start < storage.length {
+            let found = storage.range(of: query, options: .caseInsensitive,
+                                      range: NSRange(location: start, length: storage.length - start))
             guard found.length > 0 else { break }
             ranges.append(found)
-            range.location = found.location + found.length
-            range.length = storage.length - range.location
+            if !positions { break }
+            start = NSMaxRange(found)
         }
-        return ranges.isEmpty ? pinyinMatchRanges(text, query: query.lowercased()) : ranges
-    }
-
-    static func snippet(in ocr: String, query: String) -> String? {
-        guard !query.isEmpty, !ocr.isEmpty else { return nil }
-        let lines = ocr.split(separator: "\n", omittingEmptySubsequences: true).map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        let candidate = lines.first { $0.localizedCaseInsensitiveContains(query) }
-            ?? lines.first { !pinyinMatchRanges($0, query: query.lowercased()).isEmpty }
-            ?? lines.joined(separator: " ")
-        let ranges = matchRanges(in: candidate, query: query)
-        guard let first = ranges.first else { return nil }
-        // 若命中位置偏后，裁剪前文并加省略号，保证窄列表里能直接看到高亮词
-        let ns = candidate as NSString
-        if first.location > 10 {
-            let start = ns.rangeOfComposedCharacterSequence(at: first.location - 6).location
-            return "…" + ns.substring(from: start)
+        if !ranges.isEmpty { return Match(rank: .literal, ranges: ranges) }
+        let q = query.lowercased()
+        guard q.utf8.allSatisfy({ (97...122).contains($0) }) else { return nil }
+        let letters = prepared ?? initials(text)
+        guard !letters.isEmpty else { return nil }
+        var offsets = [Int]()
+        let rank: Rank
+        if let hit = letters.range(of: q, options: .literal) {
+            rank = .contiguous
+            let first = hit.lowerBound.utf16Offset(in: letters)
+            offsets = Array(first..<(first + q.utf8.count))
+        } else {
+            rank = .skipped
+            let needle = Array(q.utf8)
+            for (index, byte) in letters.utf8.enumerated() where byte == needle[offsets.count] {
+                offsets.append(index)
+                if offsets.count == needle.count { break }
+            }
+            guard offsets.count == needle.count else { return nil }
         }
-        return candidate
-    }
-
-    private static var pinyinInitialCache: [Character: Character] = [:]
-
-    /// 单个字符的拼音首字母（仅中文等非 ASCII 字母需要转换，结果缓存）
-    private static func pinyinInitial(of ch: Character) -> Character? {
-        if let cached = Self.pinyinInitialCache[ch] { return cached }
-        let m = NSMutableString(string: String(ch))
-        CFStringTransform(m, nil, kCFStringTransformMandarinLatin, false)
-        CFStringTransform(m, nil, kCFStringTransformStripCombiningMarks, false)
-        let initial = (m as String).lowercased().first
-        Self.pinyinInitialCache[ch] = initial
-        return initial
-    }
-
-    /// 在文本中按顺序找出首字母恰好组成 query 的字符位置（子序列贪心匹配）
-    private static func pinyinMatchRanges(_ text: String, query: String) -> [NSRange] {
-        guard query.allSatisfy({ $0.isLetter }) else { return [] }
-        var qi = query.startIndex
-        var matched: [Range<String.Index>] = []
-        for i in text.indices where qi < query.endIndex {
-            let ch = text[i]
-            guard ch.isLetter else { continue }
-            let initial = ch.isASCII ? Character(ch.lowercased()) : (pinyinInitial(of: ch) ?? "\0")
-            if initial == query[qi] {
-                matched.append(i..<text.index(after: i))
-                qi = query.index(after: qi)
+        if positions {
+            var index = text.startIndex
+            var previous = 0
+            for offset in offsets {
+                index = text.index(index, offsetBy: offset - previous)
+                ranges.append(NSRange(index..<text.index(after: index), in: text))
+                previous = offset
             }
         }
-        guard qi == query.endIndex else { return [] }
-        return matched.map { NSRange($0, in: text) }
+        return Match(rank: rank, ranges: ranges)
+    }
+
+    static func matchRanges(in text: String, query: String) -> [NSRange] {
+        match(in: text, query: query)?.ranges ?? []
+    }
+
+    static func snippet(in text: String, query: String) -> String? {
+        guard let hit = match(in: text, query: query), let first = hit.ranges.first else { return nil }
+        let ns = text as NSString
+        var start = ns.lineRange(for: first).location
+        let last = hit.rank == .literal ? first : hit.ranges.last!
+        let end = NSMaxRange(ns.lineRange(for: last))
+        let cropped = first.location - start > 10
+        if cropped { start = ns.rangeOfComposedCharacterSequence(at: first.location - 6).location }
+        return (cropped ? "…" : "") + ns.substring(with: NSRange(location: start, length: end - start))
+            .replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

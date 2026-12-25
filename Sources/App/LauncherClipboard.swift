@@ -63,13 +63,15 @@ extension Launcher {
     }
 
     func pasteSelected(plainText: Bool) {
+        AutoPaster.cancelPending()
+        let destination = previousApp
         guard writeSelection(plainText: plainText) else { return }
         closeShortcutPopover()
         // 目标应用已退出时不再静默粘贴，面板留在原处给出明确提示
-        if let target = previousApp, !target.isTerminated {
+        if let target = destination, !target.isTerminated {
             panel.orderOut(nil)
             if AutoPaster.isAccessibilityGranted {
-                AutoPaster.activateAndPaste(to: target)
+                AutoPaster.activateAndPaste(to: target, changeCount: lastChange)
             } else {
                 AutoPaster.activate(target)
                 if !hasPromptedAccessibility {

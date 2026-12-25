@@ -90,15 +90,6 @@ struct ClipItem: Codable {
         }
         return kind == .image ? "图片" : "\(kind.rawValue)内容"
     }
-    /// 标题/正文/来源的拼音首字母串，供搜索匹配（如"会议" -> "hy"）
-    var pinyinInitials: String {
-        let sample = String((title + " " + text + " " + source).prefix(300))
-        let mutable = NSMutableString(string: sample)
-        CFStringTransform(mutable, nil, kCFStringTransformMandarinLatin, false)
-        CFStringTransform(mutable, nil, kCFStringTransformStripCombiningMarks, false)
-        let initials = (mutable as String).split(separator: " ").compactMap { $0.first }
-        return initials.reduce(into: "") { $0.append($1) }.lowercased()
-    }
     var previewTag: String {
         switch kind {
         case .text:
@@ -200,7 +191,11 @@ struct ClipItem: Codable {
         }
         guard !payloads.isEmpty else { return nil }
         let clip = ClipItem(payloads: payloads, date: Date(), source: source)
-        if clip.kind == .text && clip.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
+        if entries.contains(where: { $0.types.contains(.string) }),
+           entries.allSatisfy({ item in
+               (item.string(forType: .string) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+               item.types.allSatisfy { webTextTypes.contains($0) || item.data(forType: $0)?.isEmpty != false }
+           }) { return nil }
         return clip
     }
 }
@@ -224,13 +219,12 @@ final class ClipboardStore {
         (365, "一年"),
     ]
     private let defaults: UserDefaults
-    private let searchCache = NSCache<NSString, NSString>()
     private var kindCounts: [ClipKind: Int]?
     private(set) var items: [ClipItem] {
         didSet { kindCounts = nil }
     }
     /// 拼音首字母按内容指纹缓存：单次转换约 1.4ms，不缓存时每次按键都要全量重算
-    private var pinyinCache: [String: String] = [:]
+    private var pinyinCache: [String: [String]] = [:]
     /// 图片 OCR 文字按内容指纹缓存，并单独持久化，不改动 ClipItem 结构
     private var imageOCRCache: [String: String] = [:]
     private final class OCRJob {
@@ -267,7 +261,6 @@ final class ClipboardStore {
     init(defaults: UserDefaults = .standard,
          recognize: @escaping (NSImage, VNRecognizeTextRequest) -> String? = ClipboardStore.recognizeText) {
         self.recognize = recognize
-        searchCache.totalCostLimit = 24 * 1024 * 1024
         self.defaults = defaults
         items = []
         if let data = defaults.data(forKey: StorageKey.items), let saved = try? PropertyListDecoder().decode([ClipItem].self, from: data) { items = saved }
@@ -293,7 +286,7 @@ final class ClipboardStore {
     func restoreDeleted(_ item: ClipItem) -> RestoreResult {
         guard !items.contains(where: { $0.fingerprint == item.fingerprint }) else { return .alreadyPresent }
         if !item.isPinned {
-            guard item.date >= retentionCutoff(from: Date()) else { return .expired }
+            guard item.date > retentionCutoff(from: Date()) else { return .expired }
             let used = items.reduce(0) { $0 + ($1.isPinned ? 0 : $1.size) }
             guard used + item.size <= Self.historyLimit else { return .full }
         }
@@ -310,9 +303,7 @@ final class ClipboardStore {
         var inserted = item
         inserted.isPinned = wasPinned
         items.insert(inserted, at: 0)
-        searchCache.removeObject(forKey: fingerprint as NSString)
         pinyinCache.removeValue(forKey: fingerprint)
-        _ = pinyinInitials(of: inserted)
         if inserted.kind == .image {
             scheduleImageOCR(for: inserted)
         }
@@ -320,16 +311,16 @@ final class ClipboardStore {
     }
     @discardableResult
     /// 切换置顶状态，返回切换后的状态
-    func togglePin(fingerprint: String) -> Bool {
+    func togglePin(fingerprint: String, now: Date = Date()) -> Bool {
         guard let idx = items.firstIndex(where: { $0.fingerprint == fingerprint }) else { return false }
         items[idx].isPinned.toggle()
-        save()
-        return items[idx].isPinned
+        let pinned = items[idx].isPinned
+        trim(now: now, changed: true)
+        return pinned
     }
     /// 按指纹删除单条记录
     func remove(fingerprint: String) {
         items.removeAll { $0.fingerprint == fingerprint }
-        searchCache.removeObject(forKey: fingerprint as NSString)
         pinyinCache.removeValue(forKey: fingerprint)
         jobs.removeValue(forKey: fingerprint)?.cancel()
         if imageOCRCache.removeValue(forKey: fingerprint) != nil { saveOCRCache() }
@@ -348,7 +339,6 @@ final class ClipboardStore {
         for job in jobs.values { job.cancel() }
         jobs.removeAll()
         items.removeAll()
-        searchCache.removeAllObjects()
         pinyinCache.removeAll()
         imageOCRCache.removeAll()
         saveOCRCache()
@@ -401,7 +391,6 @@ final class ClipboardStore {
                     return
                 }
                 self.imageOCRCache[key] = text
-                self.searchCache.removeObject(forKey: key as NSString)
                 self.pinyinCache.removeValue(forKey: key)
                 self.scheduleOCRSave()
                 if !text.isEmpty { self.onOCRUpdated?() }
@@ -416,31 +405,30 @@ final class ClipboardStore {
         let snapshot = items
         let ocrSnapshot = imageOCRCache
         let known = Set(pinyinCache.keys)
+        let sources = Dictionary(uniqueKeysWithValues: snapshot.map { ($0.fingerprint, $0.source) })
         DispatchQueue.global(qos: .utility).async {
-            var computed: [String: String] = [:]
+            var computed: [String: [String]] = [:]
             for item in snapshot where !known.contains(item.fingerprint) {
                 computed[item.fingerprint] = Self.computePinyinInitials(for: item, ocrText: ocrSnapshot[item.fingerprint] ?? "")
             }
             DispatchQueue.main.async {
                 for item in self.items where self.pinyinCache[item.fingerprint] == nil {
-                    guard self.imageOCRCache[item.fingerprint] == ocrSnapshot[item.fingerprint] else { continue }
+                    guard item.source == sources[item.fingerprint], self.imageOCRCache[item.fingerprint] == ocrSnapshot[item.fingerprint] else { continue }
                     self.pinyinCache[item.fingerprint] = computed[item.fingerprint]
                 }
                 completion?()
             }
         }
     }
-    private static func computePinyinInitials(for item: ClipItem, ocrText: String) -> String {
-        if ocrText.isEmpty { return item.pinyinInitials }
-        let sample = String((item.title + " " + ocrText + " " + item.source).prefix(300))
-        let mutable = NSMutableString(string: sample)
-        CFStringTransform(mutable, nil, kCFStringTransformMandarinLatin, false)
-        CFStringTransform(mutable, nil, kCFStringTransformStripCombiningMarks, false)
-        let initials = (mutable as String).split(separator: " ").compactMap { $0.first }
-        return initials.reduce(into: "") { $0.append($1) }.lowercased()
+    private static func fields(_ item: ClipItem, _ ocr: String) -> [String] {
+        [item.text, ocr, item.source] + item.files.map { $0.lastPathComponent }
     }
-    /// 读取缓存的拼音首字母，未命中时计算并写入缓存
-    private func pinyinInitials(of item: ClipItem) -> String {
+
+    private static func computePinyinInitials(for item: ClipItem, ocrText: String) -> [String] {
+        fields(item, ocrText).map(SearchHighlight.initials)
+    }
+
+    private func pinyinInitials(of item: ClipItem) -> [String] {
         let key = item.fingerprint
         if let cached = pinyinCache[key] { return cached }
         let value = Self.computePinyinInitials(for: item, ocrText: ocrText(for: item))
@@ -451,7 +439,7 @@ final class ClipboardStore {
     /// 清理过期记录，返回是否有变化（置顶记录不算过期）
     func purgeExpired(now: Date = Date()) -> Bool {
         let cutoff = retentionCutoff(from: now)
-        guard items.contains(where: { !$0.isPinned && $0.date < cutoff }) else { return false }
+        guard items.contains(where: { !$0.isPinned && $0.date <= cutoff }) else { return false }
         trim(now: now)
         return true
     }
@@ -464,12 +452,11 @@ final class ClipboardStore {
         let cutoff = retentionCutoff(from: now)
         let pinned = items.filter { $0.isPinned }
         var bytes = 0
-        let kept = items.filter { !$0.isPinned && $0.date >= cutoff }.prefix { item in bytes += item.size; return bytes <= Self.historyLimit }
+        let kept = items.filter { !$0.isPinned && $0.date > cutoff }.prefix { item in bytes += item.size; return bytes <= Self.historyLimit }
         let remaining = pinned + Array(kept)
         let removed = remaining.count < items.count
         guard changed || removed else { return }
         if removed {
-            searchCache.removeAllObjects()
             let keys = Set(remaining.map(\.fingerprint))
             pinyinCache = pinyinCache.filter { keys.contains($0.key) }
             for key in jobs.keys.filter({ !keys.contains($0) }) {
@@ -537,27 +524,26 @@ final class ClipboardStore {
         writes.async(execute: write)
         if wait { write.wait() }
     }
-    private func searchableText(_ item: ClipItem) -> String {
-        let key = item.fingerprint as NSString
-        if let cached = searchCache.object(forKey: key) { return cached as String }
-        let fields = [item.title, item.text, imageOCRCache[item.fingerprint] ?? "", item.source] + item.files.map { $0.path }
-        let value = fields.joined(separator: " ").lowercased()
-        searchCache.setObject(value as NSString, forKey: key, cost: value.utf8.count)
-        return value
-    }
-
-    /// 检索：字面包含（含图片 OCR 文字）或拼音首字母命中；置顶记录排最前，其余按时间倒序
     func search(_ query: String, kind: ClipKind? = nil) -> [ClipItem] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let results = items.filter { item in
-            guard kind == nil || item.kind == kind else { return false }
-            if q.isEmpty { return true }
-            return searchableText(item).contains(q) || pinyinInitials(of: item).contains(q)
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        var results: [(item: ClipItem, rank: Int)] = []
+        for item in items where kind == nil || item.kind == kind {
+            if q.isEmpty { results.append((item, 0)); continue }
+            let fields = Self.fields(item, ocrText(for: item))
+            let initials = pinyinInitials(of: item)
+            var best: Int?
+            for (field, letters) in zip(fields, initials) {
+                if let hit = SearchHighlight.match(in: field, query: q, prepared: letters, positions: false) {
+                    best = min(best ?? Int.max, hit.rank.rawValue)
+                    if best == 0 { break }
+                }
+            }
+            if let best { results.append((item, best)) }
         }
-        // 钉住的记录永远排在最前，其余按时间倒序
         return results.sorted { a, b in
-            if a.isPinned != b.isPinned { return a.isPinned }
-            return a.date > b.date
-        }
+            if a.item.isPinned != b.item.isPinned { return a.item.isPinned }
+            if a.rank != b.rank { return a.rank < b.rank }
+            return a.item.date > b.item.date
+        }.map { $0.item }
     }
 }

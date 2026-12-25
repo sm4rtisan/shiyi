@@ -92,9 +92,9 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
     private let shortcutsWrap = FlippedView(frame: NSRect(x: 140, y: 10, width: 420, height: 20))
     private var kbdChips: [KeycapView] = []
     private var shortcutTexts: [NSTextField] = []
-    private let warningLabel = makeLabel("", size: PanelFontSize.caption, weight: .medium)
+    let warningLabel = makeLabel("", size: PanelFontSize.caption, weight: .medium)
     let copyButton = PillButton(frame: NSRect(x: 688, y: 7, width: 96, height: 26))
-    private let shortcutBtn = PillButton(frame: NSRect(x: 576, y: 7, width: 102, height: 26))
+    let shortcutBtn = PillButton(frame: NSRect(x: 576, y: 7, width: 102, height: 26))
     var shortcutPopover: ShortcutPopoverView?
 
     var hotKey: EventHotKeyRef?
@@ -710,8 +710,9 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
             object: nil,
             queue: .main
         ) { [weak self] notification in
-            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                  AutoPaster.shouldTrack(processIdentifier: app.processIdentifier) else { return }
+            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            AutoPaster.activated(pid: app.processIdentifier)
+            guard AutoPaster.shouldTrack(processIdentifier: app.processIdentifier) else { return }
             self?.previousApp = app
         }
     }
@@ -721,8 +722,10 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         if let popoverClickMonitor { NSEvent.removeMonitor(popoverClickMonitor) }
         popoverClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             guard let self, let popover = self.shortcutPopover else { return event }
-            let pt = self.rootView.convert(event.locationInWindow, from: nil)
-            if !popover.frame.contains(pt) && !self.shortcutBtn.frame.contains(pt) {
+            func inside(_ view: NSView) -> Bool {
+                event.window === view.window && view.bounds.contains(view.convert(event.locationInWindow, from: nil))
+            }
+            if !inside(popover) && !inside(self.shortcutBtn) {
                 self.closeShortcutPopover()
             }
             return event
@@ -834,11 +837,13 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
 
         let titleWidth = rowWidth - 41 - (clip.isPinned ? 26 : 10)
         let title = makeLabel("", size: PanelFontSize.body, weight: .semibold, color: p.textPrimary)
-        let displayTitle = ocrMatchedSnippet(for: clip) ?? clip.title
+        let query = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let snippet = matchedSnippet(for: clip, query: query)
+        let displayTitle = snippet ?? clip.title
         title.attributedStringValue = highlightedString(displayTitle, base: [
             .font: NSFont.systemFont(ofSize: PanelFontSize.body, weight: .semibold),
             .foregroundColor: p.textPrimary,
-        ], highlight: p.accent)
+        ], highlight: p.accent, ranges: clip.kind == .file ? fileRanges(clip, display: displayTitle, paths: false) : (snippet == nil ? [] : nil))
         title.frame = NSRect(x: 41, y: 6, width: titleWidth, height: 16)
         title.autoresizingMask = .width
         title.cell?.truncatesLastVisibleLine = true
@@ -877,10 +882,10 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
 
     /// 把当前搜索词在文本中的出现位置高亮：主题色实底 + 白字，类似选中态
     /// 字面未命中但拼音首字母命中的（如搜 "gj" 命中"关键词"），逐字高亮对应汉字
-    func highlightedString(_ text: String, base: [NSAttributedString.Key: Any], highlight: NSColor) -> NSAttributedString {
+    func highlightedString(_ text: String, base: [NSAttributedString.Key: Any], highlight: NSColor, ranges: [NSRange]? = nil) -> NSAttributedString {
         let attr = NSMutableAttributedString(string: text, attributes: base)
         let query = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        for found in SearchHighlight.matchRanges(in: text, query: query) {
+        for found in ranges ?? SearchHighlight.matchRanges(in: text, query: query) {
             attr.addAttributes([
                 .backgroundColor: highlight,
                 .foregroundColor: NSColor.white,
@@ -889,13 +894,30 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         return attr
     }
 
-    /// 搜索图片时提取包含命中词的 OCR 文字片段，避免左侧列表全是“图片”难以区分
-    private func ocrMatchedSnippet(for item: ClipItem) -> String? {
-        guard item.kind == .image else { return nil }
+    func matchedSnippet(for item: ClipItem, query: String) -> String? {
+        guard !query.isEmpty, item.kind != .file else { return nil }
+        let text = item.kind == .image ? clipboard.ocrText(for: item) : item.text
+        return SearchHighlight.snippet(in: text, query: query)
+    }
+
+    func fileRanges(_ item: ClipItem, display: String, paths: Bool) -> [NSRange] {
         let query = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return nil }
-        let ocr = clipboard.ocrText(for: item)
-        return SearchHighlight.snippet(in: ocr, query: query)
+        guard !query.isEmpty else { return [] }
+        let text = display as NSString
+        var offset = 0
+        var result: [NSRange] = []
+        for file in item.files {
+            let name = file.lastPathComponent
+            let part = paths ? file.path : name
+            let found = text.range(of: part, range: NSRange(location: offset, length: text.length - offset))
+            guard found.location != NSNotFound else { break }
+            offset = NSMaxRange(found)
+            let base = offset - name.utf16.count
+            for hit in SearchHighlight.matchRanges(in: name, query: query) {
+                result.append(NSRange(location: base + hit.location, length: hit.length))
+            }
+        }
+        return result
     }
 
     /// 搜索词先截到 12 个字符，仍放不下时继续缩短，保证左右引号完整显示
@@ -917,16 +939,20 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         emptyIcon.image = emptyIconKind.image(size: 30, tint: themeStore.palette.textMuted.withAlphaComponent(0.45))
     }
 
+    private var footerDismissal: DispatchWorkItem?
+
     /// 显示提示，并在指定秒数后恢复底栏键帽
     func flashFooter(_ text: String, isInfo: Bool = false, after seconds: TimeInterval = 2.5) {
         showFooterWarning(text, isInfo: isInfo)
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
-            self?.clearFooterWarning()
-        }
+        let work = DispatchWorkItem { [weak self] in self?.clearFooterWarning() }
+        footerDismissal = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
     /// 在底栏显示提示：isInfo 用成功色，否则用警示色；期间隐藏键帽
     func showFooterWarning(_ text: String, isInfo: Bool = false) {
+        footerDismissal?.cancel()
+        footerDismissal = nil
         let p = themeStore.palette
         warningLabel.textColor = isInfo ? p.success : p.warning
         warningLabel.stringValue = text
@@ -936,6 +962,8 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
 
     /// 隐藏提示并恢复底栏键帽
     func clearFooterWarning() {
+        footerDismissal?.cancel()
+        footerDismissal = nil
         warningLabel.isHidden = true
         shortcutsWrap.isHidden = false
     }

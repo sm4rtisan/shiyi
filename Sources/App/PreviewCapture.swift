@@ -17,6 +17,8 @@ extension Launcher {
         filter()
         show()
         panel.contentView!.layoutSubtreeIfNeeded()
+        flashFooter("短提示", after: 0.05)
+        showFooterWarning("持续警告")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             /// 把视图渲染成 PNG 写到 /tmp
             func export(_ view: NSView, _ name: String) {
@@ -25,6 +27,9 @@ extension Launcher {
                 view.cacheDisplay(in: view.bounds, to: rep)
                 try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "/tmp/" + name + ".png"))
             }
+            assert(!self.warningLabel.isHidden && self.warningLabel.stringValue == "持续警告")
+            self.clearFooterWarning()
+            self.verifyPreviewInteractions()
             self.themeStore.mode = .dark
             self.applyTheme()
             export(self.panel.contentView!, "shiyi-clipboard-preview")
@@ -45,8 +50,14 @@ extension Launcher {
             self.filter()
             assert(self.clipboardResults.isEmpty && !self.copyButton.isEnabled)
             export(self.panel.contentView!, "shiyi-clipboard-empty")
+            self.flashFooter("短提示", after: 0.03)
+            self.flashFooter("长提示", after: 0.15)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                assert(!self.warningLabel.isHidden && self.warningLabel.stringValue == "长提示")
+            }
             self.openSettings()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                assert(self.warningLabel.isHidden)
                 export(self.settingsWindow!.contentView!, "shiyi-clipboard-settings")
                 self.themeStore.mode = .light
                 self.settingsController?.applyTheme()
@@ -59,4 +70,72 @@ extension Launcher {
         }
     }
 
+
+    private func verifyPreviewInteractions() {
+        func click(_ window: NSWindow, _ point: NSPoint) {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                NSApp.sendEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+            }
+        }
+        func key(_ code: UInt16, _ chars: String, _ flags: NSEvent.ModifierFlags) {
+            NSApp.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!)
+        }
+        let original = panel.frame
+        for size in [panel.minSize, panel.maxSize] {
+            panel.setContentSize(size)
+            panel.contentView!.layoutSubtreeIfNeeded()
+            let button = shortcutBtn.convert(NSPoint(x: 40, y: 12), to: nil)
+            click(panel, button)
+            assert(shortcutPopover != nil)
+            click(panel, shortcutPopover!.convert(NSPoint(x: 12, y: 12), to: nil))
+            assert(shortcutPopover != nil)
+            click(panel, button)
+            assert(shortcutPopover == nil)
+            click(panel, button)
+            click(panel, NSPoint(x: 10, y: 10))
+            assert(shortcutPopover == nil)
+            key(44, "/", .command)
+            assert(shortcutPopover != nil)
+            key(53, "\u{1b}", [])
+            assert(shortcutPopover == nil && panel.isVisible)
+        }
+        panel.setFrame(original, display: true)
+        for query in ["xm", "hyjl", "不存在", ""] {
+            input.stringValue = query
+            filter()
+            let storage = preview.textStorage!
+            var count = 0
+            storage.enumerateAttribute(.backgroundColor, in: NSRange(location: 0, length: storage.length)) {
+                value, range, _ in
+                if value != nil { count += range.length }
+            }
+            assert(count == (query == "xm" ? 2 : query == "hyjl" ? 4 : 0))
+        }
+        let pin = ImagePinPanel(image: NSImage(size: NSSize(width: 300, height: 300)), palette: .dark)
+        for screen in NSScreen.screens {
+            let edge = NSPoint(x: screen.visibleFrame.maxX - 1, y: screen.visibleFrame.minY + 1)
+            PinContextMenu.show(for: pin, at: edge, palette: .dark)
+            let menu = NSApp.windows.first { $0.isVisible && $0.contentView is PinContextMenu.ContextMenuView }!
+            assert(screen.visibleFrame.contains(menu.frame))
+            click(menu, NSPoint(x: 12, y: 245))
+            assert(menu.isVisible)
+            click(panel, NSPoint(x: 12, y: 245))
+            assert(!menu.isVisible)
+            for y: CGFloat in [108, 78, 200, 170, 244] {
+                PinContextMenu.show(for: pin, at: edge, palette: .dark)
+                let window = NSApp.windows.first { $0.isVisible && $0.contentView is PinContextMenu.ContextMenuView }!
+                let view = window.contentView as! PinContextMenu.ContextMenuView
+                let action = view.onAction
+                var actions = 0
+                view.onAction = { actions += 1; action?($0) }
+                click(window, view.convert(NSPoint(x: 50, y: y), to: nil))
+                assert(!window.isVisible && actions == 1)
+            }
+        }
+        print("PASS: 快捷键面板点击、⌘/、Esc、搜索切换与清空、贴屏菜单，屏幕数 \(NSScreen.screens.count)")
+    }
 }
