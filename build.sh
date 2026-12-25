@@ -25,8 +25,8 @@ swiftc -target "$(uname -m)-apple-macosx12.0" -module-cache-path "$PWD/build/mod
     -framework Cocoa -framework Carbon -framework Vision -Xlinker -weak_framework -Xlinker VisionKit
 
 binary="$APP/Contents/MacOS/ShiyiLauncher"
-lipo -verify_arch "$(uname -m)" "$binary"
-echo "构建架构 $(lipo -archs "$binary")"
+lipo "$binary" -verify_arch "$(uname -m)"
+echo "构建架构 $(lipo "$binary" -archs)"
 if [[ "${1:-}" == "--check" ]]; then exit 0; fi
 
 TMP_ICON_DIR="$(mktemp -d)"
