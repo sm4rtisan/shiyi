@@ -92,6 +92,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     var recordingField: HotKeyField?
     var hotKeyMonitor: Any?
     private var clearConfirming = false
+    var displayedUsage: StorageUsage?
     private var clearTimer: Timer?
 
     init(delegate: SettingsWindowDelegate, themeStore: ThemeStore) {
@@ -288,6 +289,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         updateRetentionRowState(enabled: recordSwitch.isOn)
         retentionMenu.selectItem(withTag: delegate.clipboardStore.retentionDays)
         applyTheme()
+        if window.isKeyWindow { refreshStorage() }
         window.center()
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
@@ -351,7 +353,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         resetDeleteHotKeyBtn.hoverTextColor = p.textPrimary
 
         clearBtn.isEnabled = delegate.clipboardStore.storageError == nil
-        refreshStorage()
+        if let displayedUsage { renderStorage(displayedUsage) }
         footer.fillColor = .clear
         footerLine.fillColor = p.separator
         privacyNote.textColor = p.textMuted
@@ -378,6 +380,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         guard delegate.clipboardStore.enabled, let item = retentionMenu.selectedItem else { return }
         if recordingField != nil { cancelHotKeyRecording() }
         delegate.clipboardStore.retentionDays = item.tag
+        refreshStorage()
         delegate.settingsDidUpdateClipboardOptions()
     }
 

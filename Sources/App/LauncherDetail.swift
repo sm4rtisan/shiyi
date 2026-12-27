@@ -120,6 +120,7 @@ extension Launcher {
         }
 
         let item = clipboardResults[table.selectedRow]
+        var body = item.text
         let sizeStr = formatByteCount(item.size)
 
         let kind = item.kind
@@ -129,7 +130,7 @@ extension Launcher {
             if let cached = lastTextCount, cached.id == item.fingerprint, cached.date == item.date {
                 count = cached.count
             } else {
-                count = item.text.count
+                count = body.count
                 lastTextCount = (item.fingerprint, item.date, count)
             }
             badges.append("\(count) 字")
@@ -184,7 +185,7 @@ extension Launcher {
                 .foregroundColor: p.textPrimary
             ], highlight: p.accent)
         } else {
-            detailTitle.attributedStringValue = NSAttributedString(string: item.title, attributes: [
+            detailTitle.attributedStringValue = NSAttributedString(string: item.title(body: body), attributes: [
                 .font: detailTitle.font ?? NSFont.systemFont(ofSize: 13),
                 .foregroundColor: p.textPrimary
             ])
@@ -203,7 +204,7 @@ extension Launcher {
         previewScroll.isHidden = isImage
         if isImage { loadSelectedThumbnail() }
 
-        if item.kind == .color, let color = parseHexColor(item.text) {
+        if item.kind == .color, let color = parseHexColor(body) {
             colorSwatch.fillColor = color
             colorSwatch.borderColor = p.borderStrong
             colorSwatch.isHidden = false
@@ -211,7 +212,6 @@ extension Launcher {
             colorSwatch.isHidden = true
         }
 
-        var body = item.text
         if item.kind == .file {
             body = item.files.map { $0.path + (FileManager.default.fileExists(atPath: $0.path) ? "" : "（文件已移动或删除）") }.joined(separator: "\n")
         }

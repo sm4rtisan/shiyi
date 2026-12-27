@@ -48,6 +48,8 @@ final class ImagePreviewLoader {
         }
     }
 
+    func releaseMemory() { cache.removeAllObjects() }
+
     func clear() {
         cancel()
         queue.sync { entries.removeAll(); diskBytes = 0; indexed = false }

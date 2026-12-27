@@ -13,6 +13,8 @@ enum SearchHighlight {
         return result
     }()
 
+    static func clearCache() { cache.removeAllObjects() }
+
     // 每个原字符对应一个字节，非汉字占位，避免把英文段落误当拼音。
     static func initials(_ text: String) -> String {
         guard text.unicodeScalars.contains(where: { $0.properties.isIdeographic }) else { return "" }

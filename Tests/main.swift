@@ -759,8 +759,9 @@ func testOCRPriority() {
     let suite = "shiyi.priority.\(UUID().uuidString)"
     let prefs = UserDefaults(suiteName: suite)!
     defer { prefs.removePersistentDomain(forName: suite) }
-    let samples = (1...5).map { tiffItem([$0, 0, 0, 255]) }
-    seed(Array(samples.prefix(4)), prefs)
+    let batch = ClipboardStore.ocrBatchSize
+    let samples = (1...(batch + 5)).map { tiffItem([$0, 0, 0, 255]) }
+    seed(Array(samples.dropLast()), prefs)
     let started = DispatchSemaphore(value: 0)
     let resume = DispatchSemaphore(value: 0)
     var order = 0
@@ -774,12 +775,13 @@ func testOCRPriority() {
     }
     history.prewarmImageOCR()
     assert(started.wait(timeout: .now() + 5) == .success)
+    assert(history.scheduledOCRCount == batch)
     history.prioritizeOCR(samples[1])
-    history.record(samples[4])
+    history.record(samples.last!)
     history.remove(fingerprint: samples[2].fingerprint)
     resume.signal()
-    waitForOCR { history.search("序号").count == 4 }
-    assert(history.ocrText(for: samples[4]) == "序号2")
+    waitForOCR { history.search("序号").count == samples.count - 1 }
+    assert(history.ocrText(for: samples.last!) == "序号2")
     assert(history.ocrText(for: samples[1]) == "序号3")
     assert(history.ocrText(for: samples[2]).isEmpty)
     history.clear()
@@ -987,3 +989,86 @@ func testStorageProtection080() throws {
     print("PASS: 共享图片统计、源文件保护、空间不足时回滚已删除的行")
 }
 try testStorageProtection080()
+
+func test082() {
+    let suite = "shiyi.082.\(UUID().uuidString)"
+    let prefs = UserDefaults(suiteName: suite)!
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let h = ClipboardStore(defaults: prefs)
+    let samples = ["会议", "会议安排记录", "会议记录", "hyjl", "aß", "👋会议", "大写ABC",
+                   String(repeating:"abc ",count:2000)+"xyz", String(repeating:"会议记录",count:1500)]
+    var saved: [Int] = []
+    for (i, value) in samples.enumerated() {
+        board.clearContents()
+        assert(board.setString(value,forType:.string))
+        h.captureInBackground(board,source:"App") { saved.append(i) }
+    }
+    board.clearContents()
+    assert(h.pendingWriteCount == samples.count)
+    h.finishPendingWrites()
+    assert(h.items.map(\.text) == Array(samples.reversed()))
+    assert(ClipboardStore(defaults:prefs).items.map(\.text) == h.items.map(\.text))
+    waitForOCR { saved.count == samples.count }
+    assert(saved == Array(samples.indices))
+    for sequence in [["h","hy","hyj","hyjl","hy","会议","HYJL"],["a","as","ass","x","xy","xyz","XYZ"]] {
+        for term in sequence {
+            let actual = h.search(term).map(\.fingerprint)
+            let expected = h.items.compactMap { item -> (Int, String)? in
+                let rank = [item.text,item.source].compactMap { SearchHighlight.match(in:$0,query:term)?.rank.rawValue }.min()
+                return rank.map { ($0,item.fingerprint) }
+            }.sorted { $0.0 < $1.0 }.map { $0.1 }
+            assert(actual == expected)
+        }
+    }
+    let before = h.search("hyjl").map(\.fingerprint)
+    h.releaseSearchCache()
+    assert(h.search("会议").count == samples.filter { $0.contains("会议") }.count)
+    assert(h.search("👋").count == 1 && h.searchCacheBytes == 0)
+    assert(h.search("hyjl").map(\.fingerprint) == before)
+    assert(h.searchCacheBytes > 0 && h.searchCacheBytes <= SearchField.Cache.defaultLimit)
+    let fields = SearchField.prepare(for: h.items[0], ocrText: "")
+    let cost = SearchField.Cache.cost(fields)
+    var cache = SearchField.Cache(limit: cost)
+    cache["one"] = fields
+    cache["two"] = fields
+    assert(cache.bytes == cost && cache["one"] != nil && cache["two"] == nil)
+    cache["one"] = nil
+    cache["two"] = fields
+    assert(cache["two"] != nil && cache.bytes == cost)
+    cache.removeAll()
+    assert(cache.bytes == 0)
+    assert(h.search("missing").isEmpty)
+    h.record(capture([[.string:Data("missingnew".utf8)]]))
+    assert(h.search("missingnew").count == 1)
+    for row in h.items.prefix(3) { h.recordInBackground(row) {} }
+    assert(h.clear() && ClipboardStore(defaults:prefs).items.isEmpty)
+    print("PASS: 连续复制、退出前保存、搜索排序、缓存释放与清空")
+}
+test082()
+
+func testRecognitionDuringWrites() {
+    let id = "shiyi.interleave.\(UUID().uuidString)"
+    let prefs = UserDefaults(suiteName: id)!
+    defer { prefs.removePersistentDomain(forName: id) }
+    let history = ClipboardStore(defaults: prefs) { _, _ in "识别成功" }
+    history.record(redImage)
+    // 识别结果已排入主队列，先安排检查，再提交两笔写入，避免依赖磁盘速度。
+    history.waitForRecognitionInTests()
+    var observed = false
+    DispatchQueue.main.async {
+        assert(history.pendingWriteCount == 2)
+        assert(history.ocrText(for: redImage).isEmpty)
+        observed = true
+    }
+    for text in ["第一条", "第二条"] {
+        history.recordInBackground(capture([[.string: Data(text.utf8)]])) {}
+    }
+    waitForOCR { observed && history.ocrText(for: redImage) == "识别成功" }
+    let restored = ClipboardStore(defaults: prefs)
+    assert(restored.items.prefix(2).map(\.text) == ["第二条", "第一条"])
+    assert(restored.search("识别成功").first?.fingerprint == redImage.fingerprint)
+    assert(restored.searchCacheBytes == 0)
+    assert(restored.search("sbcg").first?.fingerprint == redImage.fingerprint)
+    print("PASS: 识别结果等待连续写入完成，重启后文字、图片和拼音检索均可用")
+}
+testRecognitionDuringWrites()

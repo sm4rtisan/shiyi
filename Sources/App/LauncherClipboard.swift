@@ -96,8 +96,12 @@ extension Launcher {
         let board = NSPasteboard.general
         guard board.changeCount != lastChange else { return }
         lastChange = board.changeCount
-        guard clipboard.storageError == nil, clipboard.enabled, let item = ClipItem.capture(board, source: NSWorkspace.shared.frontmostApplication?.localizedName ?? "未知应用") else { return }
-        saveCapture(item)
+        guard clipboard.storageError == nil, clipboard.enabled else { return }
+        let source = NSWorkspace.shared.frontmostApplication?.localizedName ?? "未知应用"
+        clipboard.captureInBackground(board, source: source) { [weak self] in
+            guard let self, self.panel.isVisible else { return }
+            self.filter()
+        }
     }
 
     private func saveCapture(_ item: ClipItem) {

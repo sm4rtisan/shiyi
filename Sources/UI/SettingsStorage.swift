@@ -32,9 +32,14 @@ extension SettingsWindowController {
     }
 
     func refreshStorage() {
+        let usage = delegate.clipboardStore.usage
+        displayedUsage = usage
+        renderStorage(usage)
+    }
+
+    func renderStorage(_ usage: StorageUsage) {
         let p = themeStore.palette
         let history = delegate.clipboardStore
-        let usage = history.usage
         storageTitle.textColor = p.textPrimary
         storageDetails.textColor = p.textMuted
         storageRule.textColor = p.textSecondary

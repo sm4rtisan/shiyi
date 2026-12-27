@@ -31,6 +31,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
     var pinnedImagePanels: [String: ImagePinPanel] = [:]
 
     var activeKind: ClipKind? = nil
+    private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
     var clipboardTimer: Timer?
     var lastChange = NSPasteboard.general.changeCount
     var settingsController: SettingsWindowController?
@@ -159,6 +160,12 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
             return
         }
 
+        pressure.setEventHandler { [weak self] in
+            self?.clipboard.releaseSearchCache()
+            self?.imageLoader.releaseMemory()
+            self?.timestamps.removeAll()
+        }
+        pressure.resume()
         let registered = registerHotKey(hotKeyStore.shortcut)
         clipboard.onOCRUpdated = { [weak self] in
             guard let self, self.panel.isVisible,
@@ -172,6 +179,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSTa
         }
         observeWorkspaceActivation()
         clipboardTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in self?.pollClipboard() }
+        clipboardTimer?.tolerance = 0.02
         let launchSource = NSAppleEventManager.shared().currentAppleEvent?
             .paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue
         if launchSource != keyAELaunchedAsLogInItem {
